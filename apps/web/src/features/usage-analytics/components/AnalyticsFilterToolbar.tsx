@@ -341,7 +341,7 @@ export function AnalyticsFilterToolbar({
   const activeResolvedGranularity =
     usage.activeTab === 'rhythm'
       ? usage.resolvedGranularity
-      : usage.activeTab === 'performance'
+      : usage.activeTab === 'performance' || usage.activeTab === 'stability'
         ? (usage.telemetryData?.window.granularity ?? usage.resolvedGranularity)
         : usage.cubeResolvedGranularity;
   const activeResolvedGranularityLabel = t(
