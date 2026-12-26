@@ -869,7 +869,7 @@ export function useUsageAnalytics(
     filters: telemetryServerFilters,
     dataScopeKey: telemetryScopeKey,
     enabled: canFetchAnalytics,
-    paused: routePaused || activeTabState === 'rhythm',
+    paused: routePaused || activeTabState === 'rhythm' || activeTabState === 'efficiency',
     keepPreviousData: true,
     securityScopeKey: querySecurityScopeKey,
     allowWhenDisabled: true,
@@ -1193,13 +1193,15 @@ export function useUsageAnalytics(
         cubeData?.dims ?? EMPTY_CUBE_DIMS,
         apiKeyDisplayMap,
         credentialDisplayContext,
-        displayState.anatomyScope
+        displayState.anatomyScope,
+        cubeData?.pricing
       ),
     [
       apiKeyDisplayMap,
       credentialDisplayContext,
       cubeData?.dims,
       displayState.anatomyScope,
+      cubeData?.pricing,
       filteredCubeRows,
     ]
   );
@@ -1277,7 +1279,8 @@ export function useUsageAnalytics(
             dims,
             apiKeyDisplayMap,
             credentialDisplayContext,
-            displayState.anatomyScope
+            displayState.anatomyScope,
+            cubeData?.pricing
           ).models;
     const providers =
       providerCandidateRows === filteredCubeRows
@@ -1287,7 +1290,8 @@ export function useUsageAnalytics(
             dims,
             apiKeyDisplayMap,
             credentialDisplayContext,
-            displayState.anatomyScope
+            displayState.anatomyScope,
+            cubeData?.pricing
           ).providers;
     const credentials =
       credentialCandidateRows === filteredCubeRows
@@ -1297,7 +1301,8 @@ export function useUsageAnalytics(
             dims,
             apiKeyDisplayMap,
             credentialDisplayContext,
-            displayState.anatomyScope
+            displayState.anatomyScope,
+            cubeData?.pricing
           ).credentials;
     return {
       hasPricedCalls: rankings.hasPricedCalls,
@@ -1310,6 +1315,7 @@ export function useUsageAnalytics(
     apiKeyDisplayMap,
     credentialCandidateRows,
     credentialDisplayContext,
+    cubeData?.pricing,
     cubeData?.dims,
     displayState.anatomyScope,
     filteredCubeRows,
@@ -1599,6 +1605,8 @@ export function useUsageAnalytics(
       void cubeQuery.refresh({ force: true });
       void clientsQuery.refresh({ force: true });
       void telemetryQuery.refresh({ force: true });
+    } else if (activeTabState === 'efficiency') {
+      void cubeQuery.refresh({ force: true });
     } else if (activeTabState === 'performance') {
       void telemetryQuery.refresh({ force: true });
       void cubeQuery.refresh({ force: true });
@@ -1634,6 +1642,7 @@ export function useUsageAnalytics(
     }
   }, [isRouteActive]);
 
+  const isCubeTab = activeTabState === 'insights' || activeTabState === 'efficiency';
   const isTelemetryTab = activeTabState === 'performance' || activeTabState === 'stability';
   const activeQuery =
     activeTabState === 'rhythm'
@@ -1645,13 +1654,13 @@ export function useUsageAnalytics(
   const telemetryDataStale = canFetchAnalytics ? telemetryQuery.dataStale : false;
   const heatmapDataStale = canFetchAnalytics ? heatmapQuery.dataStale : false;
   const activeDataStale =
-    activeTabState === 'insights'
+    isCubeTab
       ? cubeDataStale
       : isTelemetryTab
         ? telemetryDataStale
         : heatmapDataStale;
   const isTransitioning =
-    activeTabState === 'insights'
+    isCubeTab
       ? cubeQuery.isTransitioning
       : isTelemetryTab
         ? telemetryQuery.isTransitioning
@@ -1793,7 +1802,7 @@ export function useUsageAnalytics(
     error:
       (activeTabState === 'rhythm'
         ? heatmapQuery.error
-        : activeTabState === 'insights'
+        : isCubeTab
           ? cubeQuery.error
           : '') || monitoringMetaError,
     clientsError: clientsQuery.error,
