@@ -73,7 +73,7 @@ export function AnalyticsFilterToolbar({
 
   const incomingOptionCache = useMemo<StableUsageOptionCache>(() => {
     const apiKeys = mergeSelectOptions([
-      ...usage.facetOptions.apiKeys,
+      ...(usage.activeTab === 'sessions' ? [] : usage.facetOptions.apiKeys),
       ...(usage.filterOptions?.api_key_hashes ?? []).flatMap((value) => {
         const hash = getSelectableApiKeyHash(value);
         return hash
@@ -90,12 +90,12 @@ export function AnalyticsFilterToolbar({
 
     return {
       models: buildOptionValues([
-        ...usage.facetOptions.models.map((item) => item.value),
+        ...(usage.activeTab === 'sessions' ? [] : usage.facetOptions.models.map((item) => item.value)),
         ...(usage.filterOptions?.models ?? []),
         ...(usage.filterOptions?.model_stats ?? []).map((row) => row.model),
       ]),
       providers: buildOptionValues([
-        ...usage.facetOptions.providers.map((item) => item.value),
+        ...(usage.activeTab === 'sessions' ? [] : usage.facetOptions.providers.map((item) => item.value)),
         ...(usage.filterOptions?.providers ?? []),
       ]),
       authFiles: buildOptionValues([
@@ -105,6 +105,7 @@ export function AnalyticsFilterToolbar({
       apiKeys,
     };
   }, [
+    usage.activeTab,
     usage.apiKeyDisplayMap,
     usage.authFiles,
     usage.facetOptions.apiKeys,
@@ -190,7 +191,7 @@ export function AnalyticsFilterToolbar({
   );
 
   const credentialOptions = useMemo<SelectOption[]>(() => {
-    const base = usage.facetOptions.credentials.map((opt) => ({
+    const base = (usage.activeTab === 'sessions' ? [] : usage.facetOptions.credentials).map((opt) => ({
       value: opt.value,
       label: opt.label,
     }));
@@ -200,7 +201,7 @@ export function AnalyticsFilterToolbar({
         ? [...base, { value: active, label: active }]
         : base;
     return [{ value: 'all', label: allCredentialOptionLabel }, ...merged];
-  }, [allCredentialOptionLabel, usage.facetOptions.credentials, usage.filters.credential]);
+  }, [allCredentialOptionLabel, usage.activeTab, usage.facetOptions.credentials, usage.filters.credential]);
 
   const clientCategoryOptions = useMemo<SelectOption[]>(() => {
     const base = (usage.clientsData?.categories ?? []).map((row) => ({
@@ -234,6 +235,7 @@ export function AnalyticsFilterToolbar({
       ),
     [allAuthFileOptionLabel, displayOptionCache.authFiles, usage.filters.authFile]
   );
+  const useAuthFilePrimary = usage.activeTab === 'sessions' && credentialOptions.length === 1;
 
   const statusOptions: SelectOption[] = [
     { value: 'all', label: allStatusOptionLabel },
@@ -335,7 +337,7 @@ export function AnalyticsFilterToolbar({
     usage.filters.timeRange !== USAGE_ANALYTICS_DEFAULT_FILTERS.timeRange ||
     usage.filters.granularity !== 'auto' ||
     usage.filters.apiKeyHash === '__no_matching_api_key_id__';
-  const isRhythmTab = usage.activeTab === 'rhythm';
+  const isRhythmTab = usage.activeTab === 'rhythm' || usage.activeTab === 'sessions';
   const activeMobileFilterCount =
     removableChips.length + (!isRhythmTab && usage.filters.granularity !== 'auto' ? 1 : 0);
   const activeResolvedGranularity =
@@ -383,13 +385,23 @@ export function AnalyticsFilterToolbar({
         size="sm"
         triggerClassName={styles.filterSelectTrigger}
       />
-      <Select
-        value={usage.filters.credential}
-        options={credentialOptions}
-        onChange={(credential) => updateFilters({ credential })}
-        ariaLabel={t('usage_analytics.filter_credential')}
-        triggerClassName={styles.filterSelectTrigger}
-      />
+      {useAuthFilePrimary ? (
+        <Select
+          value={usage.filters.authFile}
+          options={authFileOptions}
+          onChange={(authFile) => updateFilters({ authFile })}
+          ariaLabel={t('usage_analytics.filter_auth_file')}
+          triggerClassName={styles.filterSelectTrigger}
+        />
+      ) : (
+        <Select
+          value={usage.filters.credential}
+          options={credentialOptions}
+          onChange={(credential) => updateFilters({ credential })}
+          ariaLabel={t('usage_analytics.filter_credential')}
+          triggerClassName={styles.filterSelectTrigger}
+        />
+      )}
       <Select
         value={usage.filters.clientCategory}
         options={clientCategoryOptions}
@@ -409,6 +421,7 @@ export function AnalyticsFilterToolbar({
 
   const renderAdvancedFilterSelects = (): ReactNode => (
     <>
+      {!useAuthFilePrimary ? (
       <label className={styles.filterGroup}>
         <Select
           value={usage.filters.authFile}
@@ -417,6 +430,7 @@ export function AnalyticsFilterToolbar({
           ariaLabel={t('usage_analytics.filter_auth_file')}
         />
       </label>
+      ) : null}
       <label className={styles.filterGroup}>
         <Select
           value={usage.filters.minLatencyMs}
@@ -495,7 +509,7 @@ export function AnalyticsFilterToolbar({
               usage.activeDataStale || usage.isTransitioning
                 ? t('usage_analytics.transitioning_hint')
                 : canExportCsv
-                  ? t('usage_analytics.export_csv_hint')
+                  ? t(usage.activeTab === 'sessions' ? 'usage_analytics.sessions_export_hint' : 'usage_analytics.export_csv_hint')
                   : t('usage_analytics.export_empty')
             }
           >
