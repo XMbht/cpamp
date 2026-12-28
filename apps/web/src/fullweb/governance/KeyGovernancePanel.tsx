@@ -67,6 +67,7 @@ import {
   localizeDecisionOutcome,
   localizeDecisionReason,
   resolveEffectiveKeyStatus,
+  summarizeActiveKeyHolds,
 } from './governanceIntent';
 import styles from './governance.module.scss';
 
@@ -247,12 +248,27 @@ function formatRuleResetDiagnostic(rule: EffectiveQuotaRule, lang: string): stri
   return null;
 }
 
-function SoftHoldNotice({ hold, lang }: { hold: EffectiveSoftHold; lang: string }) {
+function SoftHoldNotice({
+  hold,
+  lang,
+  pending = false,
+  readOnly = false,
+}: {
+  hold: EffectiveSoftHold;
+  lang: string;
+  pending?: boolean;
+  readOnly?: boolean;
+}) {
   const title =
     hold.state === 'coverage_blocked'
       ? g(lang, 'softHoldStateCoverageBlocked')
       : g(lang, 'softHoldStateBlocked');
   const detailParts: string[] = [];
+  if (readOnly) {
+    detailParts.push(g(lang, 'uxKeyEffectiveReadOnly'));
+  } else if (pending) {
+    detailParts.push(g(lang, 'uxSoftHoldPendingNote'));
+  }
   if (hold.resumesAtMs > 0) {
     detailParts.push(
       `${g(lang, 'softHoldResumesAt')}: ${formatTimestampCompact(hold.resumesAtMs, lang)}`
@@ -274,11 +290,15 @@ function QuotaRuleProgressList({
   softHolds,
   lang,
   testIdPrefix,
+  pending = false,
+  readOnly = false,
 }: {
   rules: EffectiveQuotaRule[];
   softHolds?: EffectiveSoftHold[];
   lang: string;
   testIdPrefix: string;
+  pending?: boolean;
+  readOnly?: boolean;
 }) {
   const matchedHolds = new Set<EffectiveSoftHold>();
   const rows = rules.map((rule, index) => {
@@ -316,7 +336,9 @@ function QuotaRuleProgressList({
           nextResetAtMs={nextResetAtMs}
           lang={lang}
         />
-        {matchingHold ? <SoftHoldNotice hold={matchingHold} lang={lang} /> : null}
+        {matchingHold ? (
+          <SoftHoldNotice hold={matchingHold} lang={lang} pending={pending} readOnly={readOnly} />
+        ) : null}
       </div>
     );
   });
@@ -327,7 +349,13 @@ function QuotaRuleProgressList({
     <div className={styles.accessStack}>
       {rows}
       {unmatchedHolds.map((hold, index) => (
-        <SoftHoldNotice key={`${hold.ruleId ?? 'hold'}-${hold.metric}-${index}`} hold={hold} lang={lang} />
+        <SoftHoldNotice
+          key={`${hold.ruleId ?? 'hold'}-${hold.metric}-${index}`}
+          hold={hold}
+          lang={lang}
+          pending={pending}
+          readOnly={readOnly}
+        />
       ))}
     </div>
   );
@@ -337,10 +365,14 @@ function SharedPoolsSectionCard({
   pools,
   lang,
   onNavigateToPolicies,
+  pending = false,
+  readOnly = false,
 }: {
   pools: EffectivePoolView[];
   lang: string;
   onNavigateToPolicies?: (query?: string) => void;
+  pending?: boolean;
+  readOnly?: boolean;
 }) {
   return (
     <DrawerSectionCard
@@ -376,6 +408,8 @@ function SharedPoolsSectionCard({
                 softHolds={pool.softHolds}
                 lang={lang}
                 testIdPrefix={`key-gov-pool-${pool.poolId}-rule`}
+                pending={pending}
+                readOnly={readOnly}
               />
             ) : (
               <DrawerEmptyBox>{g(lang, 'uxNoRulesSummary')}</DrawerEmptyBox>
@@ -1833,6 +1867,13 @@ function KeyGovernanceEmbedded(
     capability.kind,
     lang
   );
+  const activeHold = summarizeActiveKeyHolds(effective, lang);
+  const showHoldSummaryBanner =
+    activeHold !== null &&
+    effective?.enforcementStatus === 'pending' &&
+    effectiveStatus.tone !== 'danger' &&
+    effectiveStatus.label !== g(lang, 'uxKeyEffectiveReadOnly') &&
+    effectiveStatus.label !== g(lang, 'uxKeyEffectivePaused');
   const quotaRules = effective?.quotaRules ?? [];
   const softHolds = effective?.softHolds ?? [];
   const sharedPools = effective?.sharedPools ?? [];
@@ -2030,12 +2071,21 @@ function KeyGovernanceEmbedded(
               </div>
             </div>
 
-            {effective.enforcementStatus === 'pending' ? (
+            {effective.enforcementStatus === 'pending' && !(showHoldSummaryBanner && activeHold) ? (
               <DrawerNotice tone="info" testId="key-gov-pending-notice">
                 {g(lang, 'uxKeyEffectivePendingDetail')}
               </DrawerNotice>
             ) : null}
 
+            {showHoldSummaryBanner && activeHold ? (
+              <DrawerNotice
+                tone="warning"
+                testId="key-gov-active-hold-banner"
+                title={g(lang, 'uxKeyEffectiveHoldPendingTitle')}
+              >
+                {activeHold.detail}
+              </DrawerNotice>
+            ) : null}
             <DrawerDefinitionList>
               <DrawerDlRow label={g(lang, 'effectivePolicy')} muted={!binding}>
                 {binding && boundPolicyId ? (
@@ -2186,6 +2236,8 @@ function KeyGovernanceEmbedded(
                   softHolds={softHolds}
                   lang={lang}
                   testIdPrefix="key-gov-quota-rule"
+                  pending={effective?.enforcementStatus === 'pending'}
+                  readOnly={readOnly}
                 />
               ) : null}
 
@@ -2229,6 +2281,8 @@ function KeyGovernanceEmbedded(
           pools={sharedPools}
           lang={lang}
           onNavigateToPolicies={onNavigateToPolicies}
+          pending={effective.enforcementStatus === 'pending'}
+          readOnly={readOnly}
         />
       ) : null}
 

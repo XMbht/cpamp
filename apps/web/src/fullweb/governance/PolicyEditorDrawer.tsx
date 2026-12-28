@@ -71,7 +71,7 @@ export interface PolicyEditorDrawerProps {
   onConflictResolved?: (fresh: PolicyView) => void;
 }
 
-type EditorSubView = 'form' | 'confirm_impact';
+type EditorSubView = 'form' | 'confirm_impact' | 'confirm_discard';
 const MAX_POLICY_NAME_LENGTH = 128;
 const ADVANCED_ERROR_KEYS: Record<string, true> = {
   modelAccess: true,
@@ -121,6 +121,26 @@ interface InitialDraftValues {
   traffic: PolicyTrafficDraft;
   access: AccessRulesDraft;
   advancedOpen: boolean;
+}
+
+function serializePolicyEditorDraft(
+  name: string,
+  rules: QuotaRuleDraft[],
+  traffic: PolicyTrafficDraft,
+  access: AccessRulesDraft
+): string {
+  return JSON.stringify({
+    name,
+    rules: rules.map(({ key: _ruleKey, showModelSelector: _showModelSelector, ...rest }) => rest),
+    traffic: {
+      ...traffic,
+      modelLimits: traffic.modelLimits.map(({ key: _modelKey, ...rest }) => rest),
+    },
+    access: {
+      ...access,
+      scheduleWindows: access.scheduleWindows.map(({ key: _winKey, ...rest }) => rest),
+    },
+  });
 }
 
 function createInitialValues(
@@ -203,12 +223,18 @@ export function PolicyEditorDrawer({
   );
   const [name, setName] = useState('');
   const [rules, setRules] = useState<QuotaRuleDraft[]>([]);
+  const rulesRef = useRef(rules);
+  rulesRef.current = rules;
   const [trafficDraft, setTrafficDraft] = useState<PolicyTrafficDraft>(() =>
     policyTrafficViewToDraft(undefined)
   );
   const trafficDraftRef = useRef(trafficDraft);
   trafficDraftRef.current = trafficDraft;
   const [accessDraft, setAccessDraft] = useState<AccessRulesDraft>(() => accessViewsToDraft({}));
+  const accessDraftRef = useRef(accessDraft);
+  accessDraftRef.current = accessDraft;
+  const closingRef = useRef(false);
+  const [baselineSerialized, setBaselineSerialized] = useState('');
   const [activeRevision, setActiveRevision] = useState<number | undefined>(
     initialPolicy?.revision
   );
@@ -217,11 +243,16 @@ export function PolicyEditorDrawer({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [conflictDetected, setConflictDetected] = useState(false);
+  const conflictDetectedRef = useRef(conflictDetected);
+  conflictDetectedRef.current = conflictDetected;
   const [reloadingConflict, setReloadingConflict] = useState(false);
   const [saving, setSaving] = useState(false);
   const [subView, setSubView] = useState<EditorSubView>('form');
   const [pendingPayload, setPendingPayload] = useState<CreatePolicyRequest | null>(null);
+  const [pendingPresetId, setPendingPresetId] = useState<PolicyPresetId | null>(null);
   const [draftGeneration, setDraftGeneration] = useState(0);
+  const discardReturnFocusRef = useRef<HTMLElement | null>(null);
+  const prevSubViewRef = useRef<'form' | 'confirm_impact' | 'confirm_discard'>('form');
 
   const initKeyRef = useRef<string | null>(null);
   const langRef = useRef(lang);
@@ -251,14 +282,22 @@ export function PolicyEditorDrawer({
   const applyDraftValues = useCallback((initial: InitialDraftValues) => {
     setSelectedPresetId(initial.presetId);
     setName(initial.name);
+    rulesRef.current = initial.rules;
     setRules(initial.rules);
+    trafficDraftRef.current = initial.traffic;
     setTrafficDraft(initial.traffic);
+    accessDraftRef.current = initial.access;
+    closingRef.current = false;
     setAccessDraft(initial.access);
+    setBaselineSerialized(
+      serializePolicyEditorDraft(initial.name, initial.rules, initial.traffic, initial.access)
+    );
     setAdvancedOpen(initial.advancedOpen);
     setErrors({});
     setSubmitError(null);
     setConflictDetected(false);
     setPendingPayload(null);
+    setPendingPresetId(null);
     setSubView('form');
     if (bodyRef.current) {
       bodyRef.current.scrollTop = 0;
@@ -283,7 +322,21 @@ export function PolicyEditorDrawer({
     applyDraftValues(createInitialValues(mode, initialPolicy, initialPresetId, langRef.current));
     setActiveRevision(mode === 'edit' ? initialPolicy?.revision : undefined);
   }, [open, mode, initialPolicy, initialPresetId, applyDraftValues]);
-  useDrawerSubViewEscape(open && subView === 'confirm_impact', () => setSubView('form'), saving);
+  const dirty = useMemo(() => {
+    if (!open || !baselineSerialized) return false;
+    return (
+      serializePolicyEditorDraft(name, rules, trafficDraft, accessDraft) !== baselineSerialized
+    );
+  }, [open, baselineSerialized, name, rules, trafficDraft, accessDraft]);
+
+  useDrawerSubViewEscape(
+    open && (subView === 'confirm_impact' || subView === 'confirm_discard'),
+    () => {
+      setPendingPresetId(null);
+      setSubView('form');
+    },
+    saving
+  );
 
   const advancedCount =
     countConfiguredAccessRules(accessDraft, true) + countConfiguredAdvancedTraffic(trafficDraft);
@@ -293,11 +346,13 @@ export function PolicyEditorDrawer({
       : g(lang, 'uxAdvancedNotConfigured');
   const initKey = `${mode}:${initialPolicy?.id ?? ''}:${initialPresetId ?? 'blank'}:${selectedPresetId}:${draftGeneration}`;
 
-  const applyPreset = (presetId: PolicyPresetId) => {
-    if (readOnly || saving) return;
+  const commitPreset = (presetId: PolicyPresetId) => {
     const preset = presets.find((item) => item.id === presetId);
     if (!preset) return;
 
+    const nextRules = (preset.request.rules ?? []).map((rule) =>
+      quotaRuleViewToDraft(rule, 'policy')
+    );
     const nextTraffic = policyTrafficViewToDraft(preset.request.traffic);
     const nextAccess = accessViewsToDraft({
       modelAccess: preset.request.modelAccess,
@@ -308,9 +363,15 @@ export function PolicyEditorDrawer({
 
     setSelectedPresetId(preset.id);
     setName(preset.defaultName);
-    setRules((preset.request.rules ?? []).map((rule) => quotaRuleViewToDraft(rule, 'policy')));
+    rulesRef.current = nextRules;
+    setRules(nextRules);
+    trafficDraftRef.current = nextTraffic;
     setTrafficDraft(nextTraffic);
+    accessDraftRef.current = nextAccess;
     setAccessDraft(nextAccess);
+    setBaselineSerialized(
+      serializePolicyEditorDraft(preset.defaultName, nextRules, nextTraffic, nextAccess)
+    );
     setAdvancedOpen(
       countConfiguredAccessRules(nextAccess, true) > 0 ||
         countConfiguredAdvancedTraffic(nextTraffic) > 0
@@ -318,8 +379,193 @@ export function PolicyEditorDrawer({
     setErrors({});
     setSubmitError(null);
     setConflictDetected(false);
+    setPendingPresetId(null);
+    setSubView('form');
     setDraftGeneration((generation) => generation + 1);
   };
+
+  const enterDiscardConfirm = (presetId: PolicyPresetId | null) => {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const drawerRoot =
+      typeof bodyRef.current?.closest === 'function'
+        ? bodyRef.current.closest('[role="dialog"]')
+        : null;
+    if (
+      activeEl &&
+      activeEl !== document.body &&
+      typeof (activeEl as HTMLElement).focus === 'function' &&
+      (!drawerRoot || drawerRoot.contains(activeEl))
+    ) {
+      discardReturnFocusRef.current = activeEl as HTMLElement;
+    } else {
+      discardReturnFocusRef.current = null;
+    }
+    reloadSeqRef.current += 1;
+    setReloadingConflict(false);
+    setPendingPresetId(presetId);
+    setSubView('confirm_discard');
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  };
+
+  const applyPreset = (presetId: PolicyPresetId) => {
+    if (readOnly || saving || presetId === selectedPresetId) return;
+    if (dirty) {
+      enterDiscardConfirm(presetId);
+      return;
+    }
+    commitPreset(presetId);
+  };
+
+  useEffect(() => {
+    const prevSubView = prevSubViewRef.current;
+    prevSubViewRef.current = subView;
+    if (!open) {
+      discardReturnFocusRef.current = null;
+      return;
+    }
+    if (typeof document === 'undefined') return;
+    if (subView === 'confirm_discard' && prevSubView !== 'confirm_discard') {
+      const keepBtn =
+        typeof document.querySelector === 'function'
+          ? document.querySelector<HTMLElement>('[data-testid="policy-discard-keep"]')
+          : null;
+      keepBtn?.focus?.();
+    } else if (prevSubView === 'confirm_discard' && subView === 'form') {
+      const prev = discardReturnFocusRef.current;
+      discardReturnFocusRef.current = null;
+      const canFocusPrev =
+        prev &&
+        prev.isConnected !== false &&
+        typeof prev.focus === 'function' &&
+        !('disabled' in prev && (prev as HTMLButtonElement).disabled);
+      if (canFocusPrev) {
+        prev.focus();
+      } else {
+        const fallback =
+          typeof bodyRef.current?.querySelector === 'function'
+            ? bodyRef.current.querySelector<HTMLElement>(
+                'input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled)'
+              )
+            : null;
+        fallback?.focus?.();
+      }
+    }
+  }, [open, subView]);
+
+  const handleRulesChange = useCallback((nextRules: QuotaRuleDraft[]) => {
+    const prevRules = rulesRef.current;
+    rulesRef.current = nextRules;
+    setRules(nextRules);
+
+    const prevByKey = new Map(prevRules.map((item) => [item.key, item]));
+    const nextByKey = new Map(nextRules.map((item) => [item.key, item]));
+    const touchedKeys = new Set<string>();
+    for (const prevRule of prevRules) {
+      if (!nextByKey.has(prevRule.key)) touchedKeys.add(prevRule.key);
+    }
+    for (const nextRule of nextRules) {
+      const prevRule = prevByKey.get(nextRule.key);
+      if (!prevRule || prevRule !== nextRule) touchedKeys.add(nextRule.key);
+    }
+    const lengthChanged = prevRules.length !== nextRules.length;
+    if (!lengthChanged && touchedKeys.size === 0) return;
+
+    setErrors((prev) => {
+      let next: Record<string, string> | null = null;
+      if (lengthChanged && '__rules' in prev) {
+        next = { ...prev };
+        delete next.__rules;
+      }
+      for (const key of Object.keys(prev)) {
+        const sep = key.indexOf(':');
+        if (sep <= 0) continue;
+        const ruleKey = key.slice(0, sep);
+        if (touchedKeys.has(ruleKey)) {
+          if (!next) next = { ...prev };
+          delete next[key];
+        }
+      }
+      return next ?? prev;
+    });
+    if (!conflictDetectedRef.current) setSubmitError(null);
+  }, []);
+
+  const handleAccessChange = useCallback((nextAccess: AccessRulesDraft) => {
+    const prevAccess = accessDraftRef.current;
+    accessDraftRef.current = nextAccess;
+    setAccessDraft(nextAccess);
+
+    const keysToClear: string[] = [];
+    if (
+      prevAccess.modelMode !== nextAccess.modelMode ||
+      prevAccess.models !== nextAccess.models ||
+      prevAccess.denyReservedPrefixes !== nextAccess.denyReservedPrefixes
+    ) {
+      keysToClear.push('modelAccess');
+    }
+    if (prevAccess.ipMode !== nextAccess.ipMode || prevAccess.cidrsText !== nextAccess.cidrsText) {
+      keysToClear.push('ipAccess');
+    }
+    if (
+      prevAccess.endpointMode !== nextAccess.endpointMode ||
+      prevAccess.protocols !== nextAccess.protocols
+    ) {
+      keysToClear.push('endpointProtocols', 'endpointPaths');
+    }
+    if (
+      prevAccess.endpointsText !== nextAccess.endpointsText ||
+      prevAccess.denyUngovernedSpecialPaths !== nextAccess.denyUngovernedSpecialPaths
+    ) {
+      keysToClear.push('endpointPaths');
+    }
+    if (
+      prevAccess.scheduleMode !== nextAccess.scheduleMode ||
+      prevAccess.scheduleTimezone !== nextAccess.scheduleTimezone ||
+      prevAccess.scheduleCustomTimezone !== nextAccess.scheduleCustomTimezone
+    ) {
+      keysToClear.push('scheduleTimezone', 'scheduleWindows');
+    }
+
+    const touchedWindowKeys = new Set<string>();
+    if (prevAccess.scheduleWindows !== nextAccess.scheduleWindows) {
+      keysToClear.push('scheduleWindows');
+      const prevWinByKey = new Map(prevAccess.scheduleWindows.map((win) => [win.key, win]));
+      const nextWinByKey = new Map(nextAccess.scheduleWindows.map((win) => [win.key, win]));
+      for (const prevWin of prevAccess.scheduleWindows) {
+        if (!nextWinByKey.has(prevWin.key)) touchedWindowKeys.add(prevWin.key);
+      }
+      for (const nextWin of nextAccess.scheduleWindows) {
+        const prevWin = prevWinByKey.get(nextWin.key);
+        if (!prevWin || prevWin !== nextWin) touchedWindowKeys.add(nextWin.key);
+      }
+    }
+
+    if (keysToClear.length === 0 && touchedWindowKeys.size === 0) return;
+
+    setErrors((prev) => {
+      let next: Record<string, string> | null = null;
+      for (const key of keysToClear) {
+        if (key in prev) {
+          if (!next) next = { ...prev };
+          delete next[key];
+        }
+      }
+      if (touchedWindowKeys.size > 0) {
+        for (const key of Object.keys(prev)) {
+          if (!key.startsWith('scheduleWindow:')) continue;
+          const winKey = key.slice('scheduleWindow:'.length).split(':')[0];
+          if (touchedWindowKeys.has(winKey)) {
+            if (!next) next = { ...prev };
+            delete next[key];
+          }
+        }
+      }
+      return next ?? prev;
+    });
+    if (!conflictDetectedRef.current) setSubmitError(null);
+  }, []);
 
   const handleTrafficChange = useCallback((nextDraft: PolicyTrafficDraft) => {
     const prevDraft = trafficDraftRef.current;
@@ -402,6 +648,7 @@ export function PolicyEditorDrawer({
       }
       return next ?? prev;
     });
+    if (!conflictDetectedRef.current) setSubmitError(null);
   }, []);
 
   const submitPayload = async (payload: CreatePolicyRequest) => {
@@ -433,7 +680,7 @@ export function PolicyEditorDrawer({
   };
 
   const handleConflictReload = async () => {
-    if (saving || reloadingConflict) return;
+    if (!open || closingRef.current || saving || reloadingConflict) return;
     if (mode !== 'edit' || !initialPolicy) {
       setConflictDetected(false);
       setSubmitError(null);
@@ -478,8 +725,9 @@ export function PolicyEditorDrawer({
 
   const handleValidateAndSubmit = (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (readOnly || saving || conflictDetected) return;
-
+    if (!open || closingRef.current || readOnly || saving || conflictDetected || subView !== 'form') {
+      return;
+    }
     const mergedErrors: Record<string, string> = {};
     let firstError: string | undefined;
     const recordError = (key: string, message: string) => {
@@ -619,15 +867,79 @@ export function PolicyEditorDrawer({
     onClose();
   };
 
+  const handleBeforeClose = () => {
+    if (saving) return false;
+    if (subView === 'confirm_discard') return false;
+    if (dirty) {
+      enterDiscardConfirm(null);
+      return false;
+    }
+    closingRef.current = true;
+    return true;
+  };
+
+  const requestClose = () => {
+    if (saving) return;
+    if (dirty) {
+      enterDiscardConfirm(null);
+      return;
+    }
+    closingRef.current = true;
+    onClose();
+  };
+
+  const cancelDiscard = () => {
+    setPendingPresetId(null);
+    setSubView('form');
+  };
+
+  const confirmDiscard = () => {
+    if (!open || saving) return;
+    if (pendingPresetId) {
+      commitPreset(pendingPresetId);
+      return;
+    }
+    closingRef.current = true;
+    setPendingPresetId(null);
+    onClose();
+  };
+
   const footer =
-    subView === 'confirm_impact' ? (
+    subView === 'confirm_discard' ? (
       <DrawerActionFooter
         left={
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            disabled={saving}
+            disabled={saving || !open}
+            data-testid="policy-discard-keep"
+            onClick={cancelDiscard}
+          >
+            {g(lang, 'uxDiscardKeepEditing')}
+          </Button>
+        }
+        right={
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            disabled={saving || !open}
+            data-testid="policy-discard-confirm"
+            onClick={confirmDiscard}
+          >
+            {pendingPresetId ? g(lang, 'uxDiscardPresetConfirm') : g(lang, 'uxDiscardConfirm')}
+          </Button>
+        }
+      />
+    ) : subView === 'confirm_impact' ? (
+      <DrawerActionFooter
+        left={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={saving || !open}
             onClick={() => setSubView('form')}
           >
             {g(lang, 'back')}
@@ -639,10 +951,10 @@ export function PolicyEditorDrawer({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={readOnly || conflictDetected || !pendingPayload}
+            disabled={readOnly || conflictDetected || !pendingPayload || !open}
             data-testid="policy-impact-confirm"
             onClick={() => {
-              if (pendingPayload) void submitPayload(pendingPayload);
+              if (open && pendingPayload) void submitPayload(pendingPayload);
             }}
           >
             {g(lang, 'confirm')}
@@ -652,7 +964,13 @@ export function PolicyEditorDrawer({
     ) : (
       <DrawerActionFooter
         left={
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={handleClose}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={saving || !open}
+            onClick={requestClose}
+          >
             {g(lang, 'cancel')}
           </Button>
         }
@@ -663,7 +981,7 @@ export function PolicyEditorDrawer({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={readOnly || conflictDetected}
+            disabled={readOnly || conflictDetected || !open}
             data-testid="policy-editor-save"
           >
             {mode === 'edit' ? g(lang, 'save') : g(lang, 'create')}
@@ -677,7 +995,8 @@ export function PolicyEditorDrawer({
       open={open}
       width={DRAWER_WIDTH.LG}
       onClose={handleClose}
-      closeDisabled={saving}
+      onBeforeClose={handleBeforeClose}
+      closeDisabled={saving || subView === 'confirm_discard'}
       bodyRef={bodyRef}
       title={
         <DrawerIdentityHeader
@@ -761,12 +1080,29 @@ export function PolicyEditorDrawer({
               </DrawerSectionCard>
             </div>
           ) : (
-            <form
-              id={formId}
-              className={styles.subViewStack}
-              noValidate
-              onSubmit={handleValidateAndSubmit}
-            >
+            <>
+              {subView === 'confirm_discard' ? (
+                <div className={styles.subViewStack} data-testid="policy-discard-subview">
+                  <DrawerSubViewHeader
+                    backLabel={g(lang, 'back')}
+                    onBack={cancelDiscard}
+                    backDisabled={saving || !open}
+                    title={g(lang, 'uxDiscardEditorTitle')}
+                  />
+                  <DrawerNotice tone="warning" icon={<IconTriangleAlert size={16} />}>
+                    {pendingPresetId
+                      ? g(lang, 'uxDiscardPresetBody')
+                      : g(lang, 'uxDiscardEditorBody')}
+                  </DrawerNotice>
+                </div>
+              ) : null}
+              <form
+                id={formId}
+                className={styles.subViewStack}
+                hidden={subView === 'confirm_discard'}
+                noValidate
+                onSubmit={handleValidateAndSubmit}
+              >
               {conflictDetected ? (
                 <DrawerNotice
                   tone="danger"
@@ -847,7 +1183,7 @@ export function PolicyEditorDrawer({
                     placeholder={g(lang, 'policyNamePlaceholder')}
                     maxLength={MAX_POLICY_NAME_LENGTH}
                     value={name}
-                    disabled={readOnly || saving}
+                    disabled={readOnly || saving || reloadingConflict}
                     error={errors.name}
                     data-testid="policy-name-input"
                     onChange={(event) => {
@@ -859,13 +1195,14 @@ export function PolicyEditorDrawer({
                           return next;
                         });
                       }
+                      if (!conflictDetectedRef.current) setSubmitError(null);
                     }}
                   />
                   <QuotaRuleBuilder
                     scope="policy"
                     rules={rules}
-                    onChange={setRules}
-                    disabled={readOnly || saving}
+                    onChange={handleRulesChange}
+                    disabled={readOnly || saving || reloadingConflict}
                     lang={lang}
                     errors={errors}
                     testIdPrefix="policy-rule"
@@ -880,7 +1217,7 @@ export function PolicyEditorDrawer({
                 <PolicyTrafficBasicEditor
                   draft={trafficDraft}
                   onChange={handleTrafficChange}
-                  disabled={readOnly || saving}
+                  disabled={readOnly || saving || reloadingConflict}
                   lang={lang}
                   errors={errors}
                 />
@@ -896,10 +1233,10 @@ export function PolicyEditorDrawer({
                 <p className={styles.fieldHint}>{g(lang, 'uxSectionAdvancedHint')}</p>
                 <AccessRulesEditor
                   draft={accessDraft}
-                  onChange={setAccessDraft}
+                  onChange={handleAccessChange}
                   includeModel
                   scope="policy"
-                  disabled={readOnly || saving}
+                  disabled={readOnly || saving || reloadingConflict}
                   lang={lang}
                   errors={errors}
                   testIdPrefix="policy-access"
@@ -908,12 +1245,13 @@ export function PolicyEditorDrawer({
                 <PolicyTrafficAdvancedEditor
                   draft={trafficDraft}
                   onChange={handleTrafficChange}
-                  disabled={readOnly || saving}
+                  disabled={readOnly || saving || reloadingConflict}
                   lang={lang}
                   errors={errors}
                 />
               </CollapsibleSection>
-            </form>
+              </form>
+            </>
           )}
         </DrawerViewport>
       </DrawerBodyShell>

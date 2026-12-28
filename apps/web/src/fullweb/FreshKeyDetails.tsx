@@ -1029,20 +1029,37 @@ export function FreshKeyDetails({
   const prevInitialWindowRef = useRef(initialWindow);
   const detailDrawerBodyRef = useRef<HTMLDivElement | null>(null);
   const auth = { kind: 'admin' as const, value: credential };
-  const governanceApiRef = useRef<{ api: GovernanceApi; credential: string } | null>(null);
-  if (!governanceApiRef.current || governanceApiRef.current.credential !== credential) {
+  const governanceApiRef = useRef<{
+    api: GovernanceApi;
+    client: PublicApiClient;
+    credential: string;
+  } | null>(null);
+  if (
+    !governanceApiRef.current ||
+    governanceApiRef.current.client !== client ||
+    governanceApiRef.current.credential !== credential
+  ) {
     governanceApiRef.current = {
       api: createGovernanceApi(client, { kind: 'admin', value: credential }),
+      client,
       credential,
     };
   }
   const governanceApi = governanceApiRef.current.api;
+  const lastOpenedIdentityRef = useRef<{
+    id: string;
+    credential: string;
+    client: PublicApiClient;
+    open: boolean;
+  } | null>(null);
+  const pendingRecordReloadRef = useRef(false);
+  const pendingUsageReloadRef = useRef(false);
+  const pendingUsage24hReloadRef = useRef(false);
   const showGovernance = Boolean(governanceCapability) && governanceCapability?.kind !== 'loading';
   const effectiveDetailTab: KeyDetailTab =
     detailTab === 'governance' && !showGovernance ? 'overview' : detailTab;
   const onPendingRef = useRef(onPending);
   onPendingRef.current = onPending;
-
   function clearUsageStartupRetry(resetAttempt = false) {
     if (usageStartupTimerRef.current !== null) {
       clearTimeout(usageStartupTimerRef.current);
@@ -1072,13 +1089,76 @@ export function FreshKeyDetails({
     };
   }, []);
   useEffect(() => {
-    prevInitialWindowRef.current = initialWindow;
+    if (!open) return;
+    const previous = typeof document !== 'undefined' ? document.activeElement : null;
+    return () => {
+      if (
+        typeof HTMLElement !== 'undefined' &&
+        previous instanceof HTMLElement &&
+        previous.isConnected
+      ) {
+        previous.focus();
+      }
+    };
+  }, [id, credential, open]);
+
+  useEffect(() => {
+    const prevIdentity = lastOpenedIdentityRef.current;
+    const isSameSessionReload =
+      prevIdentity !== null &&
+      prevIdentity.open &&
+      open &&
+      prevIdentity.id === id &&
+      prevIdentity.credential === credential &&
+      prevIdentity.client === client &&
+      recordRef.current !== null;
+    lastOpenedIdentityRef.current = { id, credential, client, open };
+
     active.current = true;
+    readSeq.current += 1;
+    usageSeq.current += 1;
+    usage24hSeq.current += 1;
+    hiddenAuthSuppressedRef.current = false;
+    wasOpenVisibleRef.current = open && visible;
+    clearUsageStartupRetry(true);
+
+    if (isSameSessionReload) {
+      // Keep the current ownerEpoch so any overlapping copy, apply, or usage
+      // read still owns its completion/finally cleanup, while bumped read/usage
+      // sequence numbers discard stale fetch replies.
+      const ownerAtReload = ownerEpoch.current;
+      if (!applyPendingRef.current) {
+        inFlight.current = false;
+        setBusy(false);
+      }
+      // Keep per-resource reload flags armed until each current read actually
+      // commits a fresh response, so rapid hide/return cycles before slow
+      // responses settle never drop a rebind-triggered refresh.
+      pendingRecordReloadRef.current = true;
+      pendingUsageReloadRef.current = true;
+      pendingUsage24hReloadRef.current = true;
+      if (open && visible) {
+        void read(ownerAtReload);
+        void readUsage(ownerAtReload, activeUsageWindowRef.current);
+        if (activeUsageWindowRef.current !== '24h') {
+          void readUsage24h(ownerAtReload);
+        }
+      }
+      return () => {
+        active.current = false;
+        clearUsageStartupRetry(true);
+      };
+    }
+
+    pendingRecordReloadRef.current = false;
+    pendingUsageReloadRef.current = false;
+    pendingUsage24hReloadRef.current = false;
     const ownerAtMount = ++ownerEpoch.current;
     inFlight.current = false;
+    setBusy(false);
+    prevInitialWindowRef.current = initialWindow;
     applyPendingRef.current = false;
     copyingRef.current = false;
-    setBusy(false);
     setCopying(false);
     setRecord(null);
     recordRef.current = null;
@@ -1087,15 +1167,9 @@ export function FreshKeyDetails({
     usageRef.current = null;
     usage24hRef.current = null;
     latestServerToMsRef.current = 0;
-    readSeq.current += 1;
-    usageSeq.current += 1;
-    usage24hSeq.current += 1;
-    hiddenAuthSuppressedRef.current = false;
-    wasOpenVisibleRef.current = open && visible;
     setUsageFailed(false);
     usageFailedRef.current = false;
     setUsageReadsInFlight(0);
-    clearUsageStartupRetry(true);
     setUsageWindowState({ forId: id, window: initialWindow });
     setApplyPending(false);
     setApplyUnknown(false);
@@ -1113,7 +1187,6 @@ export function FreshKeyDetails({
     idCopyTimerRef.current = undefined;
     setDetailTab(initialTab);
     initialActionApplied.current = false;
-    const previous = typeof document !== 'undefined' ? document.activeElement : null;
     if (open && visible) {
       void read(ownerAtMount);
       void readUsage(ownerAtMount, initialWindow);
@@ -1124,15 +1197,8 @@ export function FreshKeyDetails({
     return () => {
       active.current = false;
       clearUsageStartupRetry(true);
-      if (
-        typeof HTMLElement !== 'undefined' &&
-        previous instanceof HTMLElement &&
-        previous.isConnected
-      ) {
-        previous.focus();
-      }
     };
-  }, [id, credential, reloadToken, open]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, credential, client, reloadToken, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const openVisible = open && visible;
@@ -1150,15 +1216,20 @@ export function FreshKeyDetails({
       const retryHiddenAuth = hiddenAuthSuppressedRef.current;
       hiddenAuthSuppressedRef.current = false;
       const ownerAtStart = ownerEpoch.current;
-      if (retryHiddenAuth || !recordRef.current) {
+      if (retryHiddenAuth || pendingRecordReloadRef.current || !recordRef.current) {
         void read(ownerAtStart);
       }
-      if (retryHiddenAuth || !usageRef.current || usageFailedRef.current) {
+      if (
+        retryHiddenAuth ||
+        pendingUsageReloadRef.current ||
+        !usageRef.current ||
+        usageFailedRef.current
+      ) {
         void readUsage(ownerAtStart, activeUsageWindowRef.current);
       }
       if (
         activeUsageWindowRef.current !== '24h' &&
-        (retryHiddenAuth || !usage24hRef.current)
+        (retryHiddenAuth || pendingUsage24hReloadRef.current || !usage24hRef.current)
       ) {
         void readUsage24h(ownerAtStart);
       }
@@ -1281,6 +1352,7 @@ export function FreshKeyDetails({
     try {
       const value = validate(await client.get<Key>(resource, auth));
       if (!active.current || ownerEpoch.current !== ownerAtStart || seq !== readSeq.current) return;
+      pendingRecordReloadRef.current = false;
       setRecord(value);
       onSaved(value);
       if (value.runtimeState === 'effective_observed' || value.runtimeState === 'revoked_observed') {
@@ -1450,12 +1522,14 @@ export function FreshKeyDetails({
       }
       latestServerToMsRef.current = Math.max(latestServerToMsRef.current, parsed.toMs);
       if (window === '24h' && seq24h === usage24hSeq.current) {
+        pendingUsage24hReloadRef.current = false;
         usage24hRef.current = parsed;
         setUsage24h(parsed);
       }
       if (seq !== usageSeq.current || window !== activeUsageWindowRef.current) {
         return 'stale';
       }
+      pendingUsageReloadRef.current = false;
       usageRef.current = parsed;
       setUsage(parsed);
       setUsageFailed(false);
@@ -1508,6 +1582,7 @@ export function FreshKeyDetails({
         return 'stale';
       }
       latestServerToMsRef.current = Math.max(latestServerToMsRef.current, parsed.toMs);
+      pendingUsage24hReloadRef.current = false;
       usage24hRef.current = parsed;
       setUsage24h(parsed);
       return 'ok';

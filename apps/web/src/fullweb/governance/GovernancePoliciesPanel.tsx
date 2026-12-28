@@ -120,14 +120,14 @@ export function GovernancePoliciesPanel({
   const detailPolicyRef = useRef<PolicyView | null>(null);
   detailPolicyRef.current = detailPolicy;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     const token = loadTokenRef.current + 1;
     loadTokenRef.current = token;
     setLoading(true);
     setLoadError(null);
     try {
       const list = await api.listPolicies();
-      if (loadTokenRef.current !== token) return;
+      if (loadTokenRef.current !== token) return false;
       setPolicies(list);
       const currentDetail = detailPolicyRef.current;
       if (currentDetail) {
@@ -139,9 +139,11 @@ export function GovernancePoliciesPanel({
           setDetailOpen(false);
         }
       }
+      return true;
     } catch (err) {
-      if (loadTokenRef.current !== token) return;
+      if (loadTokenRef.current !== token) return false;
       setLoadError(formatGovernanceError(err, langRef.current));
+      return false;
     } finally {
       if (loadTokenRef.current === token) setLoading(false);
     }
@@ -726,7 +728,16 @@ export function GovernancePoliciesPanel({
           icon={<IconTriangleAlert size={16} />}
           testId="policy-load-error"
           action={
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void load().then((ok) => {
+                  if (ok) onStatusRefreshNeeded?.();
+                });
+              }}
+            >
               {g(lang, 'retry')}
             </Button>
           }
@@ -757,7 +768,7 @@ export function GovernancePoliciesPanel({
           tableTestId: 'policy-view-table',
           cardsTestId: 'policy-view-cards',
         }}
-        loading={loading && (policies === null || policies.length === 0)}
+        loading={loading && policies === null}
         loadingFallback={
           <div className={styles.loadingState} data-testid="policy-loading">
             <LoadingSpinner size={20} />

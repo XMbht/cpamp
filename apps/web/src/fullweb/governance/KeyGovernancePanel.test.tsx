@@ -553,9 +553,13 @@ describe('KeyGovernancePanel', () => {
       expect(byTestId(r, 'key-governance-panel').props['data-capability']).toBe('embedded_disabled');
       expect(getResources).toContain('api-keys/' + keyId + '/effective-policy');
       expect(byTestId(r, 'key-gov-readonly-notice')).toBeTruthy();
-
       expect(text(byTestId(r, 'key-gov-effective-status'))).toBe(g('en', 'uxKeyEffectiveReadOnly'));
       expect(text(nodeByTestId(r, 'key-gov-bound-policy-link'))).toContain('Team production');
+      // Recorded soft hold notice itself under embedded_disabled carries the read-only qualifier (not merely Card 1's pill).
+      const softHoldRuleCard = byTestId(r, 'key-gov-quota-rule-0').parent!;
+      expect(text(softHoldRuleCard)).toContain(g('en', 'softHoldStateBlocked'));
+      expect(text(softHoldRuleCard)).toContain(g('en', 'uxKeyEffectiveReadOnly'));
+      expect(text(softHoldRuleCard)).not.toContain(g('en', 'uxSoftHoldPendingNote'));
 
       expect(buttonByTestId(r, 'key-gov-bind-btn').props.disabled).toBe(true);
       expect(buttonByTestId(r, 'key-gov-expiry-btn').props.disabled).toBe(true);
@@ -575,8 +579,10 @@ describe('KeyGovernancePanel', () => {
 
       expect(allByTestId(r, 'key-gov-effective-status')).toHaveLength(1);
       expect(text(byTestId(r, 'key-gov-effective-status'))).toBe(g('en', 'uxKeyEffectivePending'));
-      expect(text(byTestId(r, 'key-gov-pending-notice'))).toContain(
-        g('en', 'uxKeyEffectivePendingDetail')
+      // Pending snapshot with an active soft hold renders the single pending-hold banner without duplicating key-gov-pending-notice.
+      expect(allByTestId(r, 'key-gov-pending-notice')).toHaveLength(0);
+      expect(text(byTestId(r, 'key-gov-active-hold-banner'))).toContain(
+        g('en', 'uxKeyEffectiveHoldPendingTitle')
       );
       expect(text(byTestId(r, 'key-gov-lifecycle-pill'))).toBe(g('en', 'keyLifecycleActive'));
 
@@ -617,6 +623,7 @@ describe('KeyGovernancePanel', () => {
       expect(panelText(r)).toContain('12 / 1,000');
       expect(panelText(r)).toContain('988 remaining');
       expect(panelText(r)).toContain(g('en', 'softHoldStateBlocked'));
+      expect(panelText(r)).toContain(g('en', 'uxSoftHoldPendingNote'));
       expect(panelText(r)).toContain(g('en', 'softHoldResumesAt'));
     });
 
@@ -2616,6 +2623,69 @@ describe('KeyGovernancePanel', () => {
         await Promise.resolve();
       });
       expect(allByTestId(r, 'gov-conflict-prompt')).toHaveLength(0);
+    });
+
+    it('surfaces an active hold banner above the fold when pending and promotes holds to hero status when active', async () => {
+      const activeHold = {
+        ruleId: 'r1'.repeat(16),
+        metric: 'token' as const,
+        modelSelector: 'gpt-5',
+        state: 'blocked',
+        coverageStatus: 'complete' as const,
+        limit: 50_000,
+        used: 50_000,
+        windowStartMs: 1000,
+        windowEndMs: 2000,
+        resumesAtMs: 0,
+        softOvershootRisk: false,
+      };
+      const { api } = makeApi({
+        effective: () =>
+          effectivePolicy({
+            enforcementStatus: 'pending',
+            softHolds: [activeHold],
+          }),
+      });
+      let r = await mount(api, embeddedEnabled);
+      expect(text(byTestId(r, 'key-gov-effective-status'))).toBe('Pending gateway refresh');
+      expect(allByTestId(r, 'key-gov-pending-notice')).toHaveLength(0);
+      const pendingBanner = byTestId(r, 'key-gov-active-hold-banner');
+      expect(pendingBanner).toBeTruthy();
+      expect(text(pendingBanner)).toContain('Quota hold (pending gateway sync)');
+      expect(text(pendingBanner)).toContain('gpt-5');
+      expect(text(pendingBanner)).not.toContain('are temporarily blocked');
+      expect(panelText(r)).toContain(g('en', 'uxSoftHoldPendingNote'));
+      await act(async () => r.unmount());
+      renderer = null;
+
+      // Pending snapshot without any active holds renders key-gov-pending-notice and no hold banner.
+      const pendingCleanApi = makeApi({
+        effective: () =>
+          effectivePolicy({
+            enforcementStatus: 'pending',
+            softHolds: [],
+            sharedPools: [],
+          }),
+      }).api;
+      r = await mount(pendingCleanApi, embeddedEnabled);
+      expect(text(byTestId(r, 'key-gov-pending-notice'))).toContain(
+        g('en', 'uxKeyEffectivePendingDetail')
+      );
+      expect(allByTestId(r, 'key-gov-active-hold-banner')).toHaveLength(0);
+      await act(async () => r.unmount());
+      renderer = null;
+
+      const activeApi = makeApi({
+        effective: () =>
+          effectivePolicy({
+            enforcementStatus: 'unset',
+            softHolds: [activeHold],
+          }),
+      }).api;
+      r = await mount(activeApi, embeddedEnabled);
+      expect(text(byTestId(r, 'key-gov-effective-status'))).toBe('Active quota hold');
+      expect(allByTestId(r, 'key-gov-active-hold-banner')).toHaveLength(0);
+      expect(panelText(r)).not.toContain(g('en', 'uxSoftHoldPendingNote'));
     });
   });
 });

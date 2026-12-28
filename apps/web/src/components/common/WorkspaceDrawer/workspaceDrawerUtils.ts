@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { hasOpenModal } from '@/components/ui/overlayEscapeStack';
+import { hasOpenModal, hasOpenSelect } from '@/components/ui/overlayEscapeStack';
 import styles from './WorkspaceDrawer.module.scss';
 
 export const DRAWER_WIDTH = {
@@ -18,7 +18,9 @@ export function useDrawerSubViewEscape(
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || hasOpenModal()) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || hasOpenModal() || hasOpenSelect()) {
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!disabled) {

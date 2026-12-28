@@ -1,5 +1,19 @@
 const openModalStack: symbol[] = [];
-const openDrawerStack: symbol[] = [];
+interface DrawerStackEntry {
+  token: symbol;
+  getPanel?: () => HTMLElement | null;
+}
+
+const openDrawerStack: DrawerStackEntry[] = [];
+interface SelectStackEntry {
+  token: symbol;
+  isActive?: () => boolean;
+}
+
+const openSelectStack: SelectStackEntry[] = [];
+
+const isSelectEntryActive = (entry: SelectStackEntry): boolean =>
+  entry.isActive ? entry.isActive() : true;
 
 const MODAL_LOCK_CLASS = 'modal-open';
 
@@ -42,11 +56,27 @@ export const isTopmostModal = (token: symbol): boolean =>
 
 export const hasOpenModal = (): boolean => openModalStack.length > 0;
 
-export const registerOpenDrawer = (): (() => void) & { token: symbol } => {
+let lastOutsideDrawerReturnTarget: HTMLElement | null = null;
+
+export const recordDrawerReturnFocus = (target: HTMLElement | null): void => {
+  if (target) {
+    lastOutsideDrawerReturnTarget = target;
+  }
+};
+
+export const consumeFallbackDrawerReturnFocus = (): HTMLElement | null => {
+  const target = lastOutsideDrawerReturnTarget;
+  lastOutsideDrawerReturnTarget = null;
+  return target;
+};
+
+export const registerOpenDrawer = (
+  getPanel?: () => HTMLElement | null
+): (() => void) & { token: symbol } => {
   const token = Symbol('drawer');
-  openDrawerStack.push(token);
+  openDrawerStack.push({ token, getPanel });
   const unregister = () => {
-    const idx = openDrawerStack.lastIndexOf(token);
+    const idx = openDrawerStack.findIndex((entry) => entry.token === token);
     if (idx >= 0) openDrawerStack.splice(idx, 1);
   };
   unregister.token = token;
@@ -54,9 +84,38 @@ export const registerOpenDrawer = (): (() => void) & { token: symbol } => {
 };
 
 export const isTopmostDrawer = (token: symbol): boolean =>
-  openDrawerStack.length > 0 && openDrawerStack[openDrawerStack.length - 1] === token;
+  openDrawerStack.length > 0 && openDrawerStack[openDrawerStack.length - 1].token === token;
+
+export const getTopmostDrawerPanel = (): HTMLElement | null =>
+  openDrawerStack.length > 0
+    ? (openDrawerStack[openDrawerStack.length - 1].getPanel?.() ?? null)
+    : null;
 
 export const hasOpenDrawer = (): boolean => openDrawerStack.length > 0;
+
+export const registerOpenSelect = (
+  isActive?: () => boolean
+): (() => void) & { token: symbol } => {
+  const token = Symbol('select');
+  openSelectStack.push({ token, isActive });
+  const unregister = () => {
+    const idx = openSelectStack.findIndex((entry) => entry.token === token);
+    if (idx >= 0) openSelectStack.splice(idx, 1);
+  };
+  unregister.token = token;
+  return unregister;
+};
+
+export const isTopmostSelect = (token: symbol): boolean => {
+  for (let idx = openSelectStack.length - 1; idx >= 0; idx -= 1) {
+    if (isSelectEntryActive(openSelectStack[idx])) {
+      return openSelectStack[idx].token === token;
+    }
+  }
+  return false;
+};
+
+export const hasOpenSelect = (): boolean => openSelectStack.some(isSelectEntryActive);
 
 let activeModalLockCount = 0;
 let activeDrawerLockCount = 0;

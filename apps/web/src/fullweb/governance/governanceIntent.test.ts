@@ -30,6 +30,7 @@ import {
   resolveEffectiveKeyStatus,
   ruleFieldsToIntentMode,
   secondsToAnomalyHuman,
+  summarizeActiveKeyHolds,
   type QuotaIntentMode,
 } from './governanceIntent';
 import { getPolicyPresets } from './governancePresets';
@@ -681,6 +682,179 @@ describe('governanceIntent: localizeDecisionResult and effective key status', ()
       detail: 'Policy limits and global rules apply to incoming requests.',
       tone: 'success',
     });
+  });
+
+  it('surfaces active direct and shared-pool holds before active/unbound summaries and reflects active pools when unbound', () => {
+    const boundActive = makeEffective({
+      enforcementStatus: 'unset',
+      binding: {
+        apiKeyId: 'k'.repeat(32),
+        policyId: 'p'.repeat(32),
+        enabled: true,
+        revision: 1,
+        createdAtMs: 1_700_000_000_000,
+        updatedAtMs: 1_700_000_000_000,
+      },
+      policy: makePolicy({ name: 'Team production' }),
+    });
+
+    const directHold = {
+      ruleId: 'r1'.repeat(16),
+      metric: 'token' as const,
+      modelSelector: 'gpt-5',
+      state: 'blocked',
+      coverageStatus: 'complete' as const,
+      limit: 50_000,
+      used: 50_000,
+      windowStartMs: 1000,
+      windowEndMs: 2000,
+      resumesAtMs: 0,
+      softOvershootRisk: false,
+    };
+
+    const withDirectHold = makeEffective({
+      ...boundActive,
+      softHolds: [directHold],
+    });
+    expect(resolveEffectiveKeyStatus(withDirectHold, false, 'embedded_enabled', lang)).toEqual({
+      label: 'Active quota hold',
+      detail: 'Requests matching gpt-5 are temporarily blocked.',
+      tone: 'danger',
+    });
+
+    const withPoolHold = makeEffective({
+      ...boundActive,
+      binding: undefined,
+      policy: undefined,
+      sharedPools: [
+        {
+          poolId: 'q'.repeat(32),
+          name: 'Team shared pool',
+          revision: 1,
+          state: 'active',
+          quotaRules: [],
+          softHolds: [
+            {
+              ...directHold,
+              ruleId: 'r2'.repeat(16),
+              modelSelector: undefined,
+            },
+          ],
+        },
+      ],
+    });
+    expect(resolveEffectiveKeyStatus(withPoolHold, false, 'embedded_enabled', lang)).toEqual({
+      label: 'Active quota hold',
+      detail: 'Shared pool "Team shared pool" is temporarily blocking matching requests.',
+      tone: 'danger',
+    });
+
+    const withMultipleHolds = makeEffective({
+      ...withDirectHold,
+      sharedPools: withPoolHold.sharedPools,
+    });
+    expect(resolveEffectiveKeyStatus(withMultipleHolds, false, 'embedded_enabled', lang)).toEqual({
+      label: 'Active quota hold',
+      detail: '2 active quota holds are currently blocking matching requests.',
+      tone: 'danger',
+    });
+
+    const unboundWithActivePool = makeEffective({
+      enforcementStatus: 'unset',
+      sharedPools: [
+        {
+          poolId: 'q'.repeat(32),
+          name: 'Team shared pool',
+          revision: 1,
+          state: 'active',
+          quotaRules: [],
+          softHolds: [],
+        },
+      ],
+    });
+    expect(
+      resolveEffectiveKeyStatus(unboundWithActivePool, false, 'embedded_enabled', lang)
+    ).toEqual({
+      label: 'No policy bound',
+      detail: 'Global limits and active shared pools (1) apply.',
+      tone: 'neutral',
+    });
+
+    const unboundPendingWithActivePool = makeEffective({
+      ...unboundWithActivePool,
+      enforcementStatus: 'pending',
+    });
+    expect(
+      resolveEffectiveKeyStatus(unboundPendingWithActivePool, false, 'embedded_enabled', lang)
+    ).toEqual({
+      label: 'No policy bound',
+      detail: 'Global limits and active shared pools (1) will apply after gateway sync.',
+      tone: 'neutral',
+    });
+    // Stale direct holds on a disabled policy or disabled binding are ignored,
+    // while active shared-pool holds still take precedence.
+    const disabledPolicyWithStaleDirectHold = makeEffective({
+      ...withDirectHold,
+      policy: { ...boundActive.policy!, state: 'disabled' },
+    });
+    expect(
+      resolveEffectiveKeyStatus(disabledPolicyWithStaleDirectHold, false, 'embedded_enabled', lang)
+    ).toEqual({
+      label: 'Bound policy is disabled',
+      detail: '"Team production" is currently disabled; reactivate it to resume policy limits.',
+      tone: 'warning',
+    });
+    const disabledBindingWithDirectAndPoolHold = makeEffective({
+      ...withMultipleHolds,
+      binding: { ...boundActive.binding!, enabled: false },
+    });
+    expect(
+      resolveEffectiveKeyStatus(
+        disabledBindingWithDirectAndPoolHold,
+        false,
+        'embedded_enabled',
+        lang
+      )
+    ).toEqual({
+      label: 'Active quota hold',
+      detail: 'Shared pool "Team shared pool" is temporarily blocking matching requests.',
+      tone: 'danger',
+    });
+    // Direct all-models hold (no modelSelector) uses dedicated whole-key copy without "all models" interpolation.
+    const withAllModelsHold = makeEffective({
+      ...boundActive,
+      softHolds: [{ ...directHold, modelSelector: undefined }],
+    });
+    expect(resolveEffectiveKeyStatus(withAllModelsHold, false, 'embedded_enabled', lang)).toEqual({
+      label: 'Active quota hold',
+      detail: 'Requests for this key are temporarily blocked.',
+      tone: 'danger',
+    });
+    const withPendingAllModelsHold = makeEffective({
+      ...withAllModelsHold,
+      enforcementStatus: 'pending',
+    });
+    expect(summarizeActiveKeyHolds(withPendingAllModelsHold, lang)).toEqual({
+      count: 1,
+      detail: 'A quota hold for this key is recorded and will apply once gateway sync completes.',
+    });
+
+    // Russian multi-hold copy stays grammatically neutral for counts >= 5 and zh uses 「...」 quotes.
+    const withFiveHolds = makeEffective({
+      ...boundActive,
+      softHolds: Array.from({ length: 5 }, (_, idx) => ({
+        ...directHold,
+        ruleId: `r${idx}`.repeat(16).slice(0, 32),
+      })),
+    });
+    expect(resolveEffectiveKeyStatus(withFiveHolds, false, 'embedded_enabled', 'ru')).toEqual({
+      label: 'Активна блокировка по квоте',
+      detail: 'Сейчас действуют активные блокировки по квоте (5).',
+      tone: 'danger',
+    });
+    expect(resolveEffectiveKeyStatus(withPoolHold, false, 'embedded_enabled', 'zh-CN').detail).toBe(
+      '共享配额池「Team shared pool」当前正临时拦截匹配请求。'
+    );
   });
 });
 

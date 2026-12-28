@@ -9,6 +9,7 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/DropdownMen
 import { Input } from '@/components/ui/Input';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { Select } from '@/components/ui/Select';
+import { WorkspaceListPanel } from '@/components/common/WorkspaceListPanel';
 import { GovernancePoliciesPanel } from './GovernancePoliciesPanel';
 import {
   createGovernanceApi,
@@ -49,14 +50,37 @@ vi.mock('@/components/ui/Drawer', () => ({
     title,
     children,
     footer,
+    onClose,
+    onBeforeClose,
+    closeDisabled,
   }: {
     open: boolean;
     title?: ReactNode;
     children?: ReactNode;
     footer?: ReactNode;
+    onClose?: () => void;
+    onBeforeClose?: () => boolean | Promise<boolean>;
+    closeDisabled?: boolean;
   }) =>
     open ? (
       <div data-testid="mock-drawer">
+        <button
+          type="button"
+          data-testid="mock-drawer-close"
+          disabled={closeDisabled}
+          onClick={() => {
+            if (closeDisabled) return;
+            const allowed = onBeforeClose ? onBeforeClose() : true;
+            if (allowed === false) return;
+            if (allowed && typeof (allowed as Promise<boolean>).then === 'function') {
+              void (allowed as Promise<boolean>).then((ok) => {
+                if (ok) onClose?.();
+              });
+              return;
+            }
+            onClose?.();
+          }}
+        />
         <div>{title}</div>
         {children}
         {footer}
@@ -1587,6 +1611,13 @@ describe('GovernancePoliciesPanel', () => {
     );
     expect(byTestId(r, 'policy-editor-save').props.disabled).toBe(true);
 
+    // Editing fields while conflicted keeps the failed reload error visible and Save locked.
+    await setInput(r, 'policy-name-input', 'Edited while conflicted');
+    expect(textOf(byTestId(r, 'policy-editor-conflict-notice'))).toContain(
+      'Network request failed. Check the connection and try again.'
+    );
+    expect(byTestId(r, 'policy-editor-save').props.disabled).toBe(true);
+
     await submitEditorForm(r);
     expect(updated).toHaveLength(1);
   });
@@ -2132,5 +2163,224 @@ describe('GovernancePoliciesPanel', () => {
     const r = renderer!;
     expect(allByTestId(r, 'policy-detail-drawer').length).toBe(1);
     expect(textOf(byTestId(r, 'mock-drawer'))).toContain('Aborted deep-linked policy');
+  });
+
+  it('keeps an empty policies list mounted without flashing a cold spinner during refresh', async () => {
+    let resolveSecond!: (value: PolicyView[]) => void;
+    let calls = 0;
+    const { api } = makeApi({
+      listPolicies: () => {
+        calls += 1;
+        if (calls === 1) return [];
+        return new Promise<PolicyView[]>((resolve) => {
+          resolveSecond = resolve;
+        }) as unknown as PolicyView[];
+      },
+    });
+
+    await act(async () => {
+      renderer = create(
+        <GovernancePoliciesPanel api={api} lang="en" readOnly={false} refreshTrigger={0} />
+      );
+    });
+    await flush();
+    const r = renderer!;
+    expect(r.root.findByType(WorkspaceListPanel).props.loading).toBe(false);
+
+    await act(async () => {
+      r.update(<GovernancePoliciesPanel api={api} lang="en" readOnly={false} refreshTrigger={1} />);
+    });
+    await flush();
+    expect(calls).toBe(2);
+    expect(r.root.findByType(WorkspaceListPanel).props.loading).toBe(false);
+
+    await act(async () => {
+      resolveSecond([]);
+    });
+    await flush();
+  });
+
+  it('guards unsaved PolicyEditorDrawer closes and template switches with a discard confirmation subview', async () => {
+    const { api } = makeApi();
+    const r = await mount(api);
+    await openEditorInCreate(r);
+
+    // Clean close succeeds immediately without discard confirmation.
+    await click(r, 'mock-drawer-close');
+    expect(allByTestId(r, 'policy-editor-drawer')).toHaveLength(0);
+
+    // Reopen, edit name, and attempt to close via Drawer onBeforeClose -> opens discard subview.
+    await openEditorInCreate(r);
+    await setInput(r, 'policy-name-input', 'Custom unsaved policy');
+    await click(r, 'mock-drawer-close');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+    expect(byTestId(r, 'mock-drawer-close').props.disabled).toBe(true);
+    const discardBackBtn = byTestId(r, 'policy-discard-subview').findAllByType('button')[0];
+    expect(textOf(discardBackBtn)).toContain('Back');
+
+    // Keeping edits returns to the form with typed values intact and re-enables drawer close.
+    await click(r, 'policy-discard-keep');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
+    expect(byTestId(r, 'mock-drawer-close').props.disabled).toBe(false);
+    expect(byTestId(r, 'policy-name-input').props.value).toBe('Custom unsaved policy');
+    await click(r, 'policy-preset-trial');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+    await click(r, 'policy-discard-keep');
+    expect(byTestId(r, 'policy-name-input').props.value).toBe('Custom unsaved policy');
+
+    await click(r, 'policy-preset-trial');
+    await click(r, 'policy-discard-confirm');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
+    expect(byTestId(r, 'policy-name-input').props.value).not.toBe('Custom unsaved policy');
+
+    // After applying the template cleanly, closing succeeds without a prompt; editing again re-arms the guard.
+    await setInput(r, 'policy-name-input', 'Edited after preset');
+    await click(r, 'mock-drawer-close');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+    await click(r, 'policy-discard-confirm');
+    expect(allByTestId(r, 'policy-editor-drawer')).toHaveLength(0);
+  });
+
+  it('clears quota rule and access CIDR validation errors as soon as the edited field changes', async () => {
+    const { api } = makeApi();
+    const r = await mount(api);
+    await openEditorInCreate(r);
+
+    await setInput(r, 'policy-name-input', 'Immediate error clear');
+    await click(r, 'policy-rule-add');
+    await setInput(r, 'policy-rule-limit-0', '0');
+    await click(r, 'policy-advanced-toggle-trigger');
+    const ipSection = byTestId(r, 'policy-access-ip');
+    await chooseSegment(segmentedByAriaLabel(ipSection, 'Mode'), 'allowlist');
+    await act(async () =>
+      byTestId(r, 'policy-access-ip')
+        .findByType('textarea')
+        .props.onChange({ target: { value: 'not-an-ip' } })
+    );
+
+    await submitEditorForm(r);
+    expect(fullText(r)).toContain('Limit must be a positive integer.');
+    expect(fullText(r)).toContain('not-an-ip');
+
+    await setInput(r, 'policy-rule-limit-0', '100');
+    expect(fullText(r)).not.toContain('Limit must be a positive integer.');
+
+    await act(async () =>
+      byTestId(r, 'policy-access-ip')
+        .findByType('textarea')
+        .props.onChange({ target: { value: '10.0.0.0/8' } })
+    );
+    expect(fullText(r)).not.toContain('not-an-ip');
+  });
+
+  it('ignores empty model-filter toggle in dirty detection and preserves unadded model input across Keep editing', async () => {
+    const existing = makePolicy({
+      id: 'k'.repeat(32),
+      name: 'Dirty fidelity policy',
+      rules: [
+        {
+          id: 'r'.repeat(32),
+          metric: 'request',
+          enforcement: 'soft',
+          action: 'reject',
+          durability: 'none',
+          limitValue: 100,
+          window: { kind: 'rolling', durationMs: 60_000 },
+        },
+      ],
+    });
+    const updatePolicy = vi.fn();
+    const { api } = makeApi({ listPolicies: () => [existing], updatePolicy });
+    const r = await mount(api);
+    await click(r, `policy-edit-${existing.id}`);
+    const ruleItem = byTestId(r, 'policy-rule-item-0');
+    const addModelFilterBtn = ruleItem
+      .findAllByType('button')
+      .find((btn) => textOf(btn).includes('Limit to specific model'));
+    expect(addModelFilterBtn).toBeTruthy();
+    await act(async () => {
+      addModelFilterBtn!.props.onClick();
+    });
+    await flush();
+    await click(r, 'mock-drawer-close');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
+    expect(allByTestId(r, 'policy-editor-drawer')).toHaveLength(0);
+
+    // Reopen, edit name + type an unadded model token, trigger discard subview, then Keep editing.
+    await click(r, `policy-edit-${existing.id}`);
+    await setInput(r, 'policy-name-input', 'Dirty fidelity policy v2');
+    if (allByTestId(r, 'policy-access-model').length === 0) {
+      await click(r, 'policy-advanced-toggle-trigger');
+    }
+    const modelSection = byTestId(r, 'policy-access-model');
+    await chooseSegment(segmentedByAriaLabel(modelSection, 'Mode'), 'allowlist');
+    await setInput(r, 'policy-access-model-input', 'claude-sonnet-draft');
+    await click(r, 'mock-drawer-close');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+
+    // While the discard confirmation subview is active, form submission must be ignored.
+    await submitEditorForm(r);
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+    expect(updatePolicy).not.toHaveBeenCalled();
+
+    await click(r, 'policy-discard-keep');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
+    expect(byTestId(r, 'policy-access-model-input').props.value).toBe('claude-sonnet-draft');
+  });
+
+  it('moves focus to policy-discard-keep on confirm_discard, restores prior focus on Keep editing, and refreshes status on load retry', async () => {
+    const prevFocus = vi.fn();
+    const keepFocus = vi.fn();
+    const prevEl = { focus: prevFocus, isConnected: true };
+    const keepEl = { focus: keepFocus };
+    vi.stubGlobal('document', {
+      body: {},
+      activeElement: prevEl,
+      querySelector: (selector: string) =>
+        selector === '[data-testid="policy-discard-keep"]' ? keepEl : null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const { api } = makeApi();
+    const r = await mount(api);
+    await openEditorInCreate(r);
+    await setInput(r, 'policy-name-input', 'Focus round-trip policy');
+    await click(r, 'mock-drawer-close');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+    expect(keepFocus).toHaveBeenCalledTimes(1);
+
+    await click(r, 'policy-discard-keep');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
+    expect(prevFocus).toHaveBeenCalledTimes(1);
+    await act(async () => r.unmount());
+    renderer = null;
+    vi.unstubAllGlobals();
+
+    let attempts = 0;
+    const onStatusRefreshNeeded = vi.fn();
+    const flaky = makeApi({
+      listPolicies: () => {
+        attempts += 1;
+        if (attempts <= 2) throw new PublicApiError('network');
+        return [makePolicy()];
+      },
+    });
+    const r2 = await mount(flaky.api, { onStatusRefreshNeeded });
+    // Failed retry keeps inline error without double-reporting a separate status failure.
+    await act(async () => {
+      byTestId(r2, 'policy-load-error').findByType('button').props.onClick();
+    });
+    await flush();
+    expect(onStatusRefreshNeeded).not.toHaveBeenCalled();
+    expect(allByTestId(r2, 'policy-load-error')).toHaveLength(1);
+
+    // Successful retry clears load error and triggers status refresh.
+    await act(async () => {
+      byTestId(r2, 'policy-load-error').findByType('button').props.onClick();
+    });
+    await flush();
+    expect(onStatusRefreshNeeded).toHaveBeenCalledTimes(1);
+    expect(allByTestId(r2, 'policy-load-error')).toHaveLength(0);
   });
 });
