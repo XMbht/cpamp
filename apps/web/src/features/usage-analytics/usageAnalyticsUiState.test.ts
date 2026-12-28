@@ -29,7 +29,7 @@ const defaultDisplay: UsageAnalyticsDisplayState = {
   heatmapMetric: 'requestCount',
   heatmapScaleMode: 'absolute',
   advancedOpen: false,
-  tpsMode: 'exclude_ttft',
+  tpsMode: 'include_ttft',
   perfDimension: 'model',
   perfView: 'tps',
 };
@@ -180,7 +180,7 @@ describe('usageAnalyticsUiState', () => {
         heatmapMetric: 'failureRate',
         heatmapScaleMode: 'byHour',
         advancedOpen: true,
-        tpsMode: 'exclude_ttft',
+        tpsMode: 'include_ttft',
         perfDimension: 'model',
         perfView: 'tps',
       },
@@ -621,12 +621,12 @@ describe('usageAnalyticsUiState', () => {
       filters: USAGE_ANALYTICS_DEFAULT_FILTERS,
       display: {
         ...defaultDisplay,
-        tpsMode: 'include_ttft',
+        tpsMode: 'exclude_ttft',
         perfDimension: 'provider',
         perfView: 'scatter',
       },
     });
-    expect(params.get('tps_mode')).toBe('include_ttft');
+    expect(params.get('tps_mode')).toBe('exclude_ttft');
     expect(params.get('perf_dim')).toBe('provider');
     expect(params.get('perf_view')).toBe('scatter');
 
@@ -634,7 +634,7 @@ describe('usageAnalyticsUiState', () => {
     expect(parsed.activeTab).toBe('performance');
     expect(parsed.display).toEqual({
       ...defaultDisplay,
-      tpsMode: 'include_ttft',
+      tpsMode: 'exclude_ttft',
       perfDimension: 'provider',
       perfView: 'scatter',
     });
@@ -710,7 +710,7 @@ describe('usageAnalyticsUiState', () => {
         groupBy: 'provider' as const,
         compare: true,
         anatomyScope: 'net' as const,
-        tpsMode: 'include_ttft' as const,
+        tpsMode: 'exclude_ttft' as const,
         perfDimension: 'provider' as const,
         perfView: 'scatter' as const,
         advancedOpen: true,
