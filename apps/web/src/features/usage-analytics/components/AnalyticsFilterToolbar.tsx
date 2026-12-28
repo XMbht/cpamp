@@ -331,6 +331,7 @@ export function AnalyticsFilterToolbar({
     });
   }
 
+  const isRhythmTab = usage.activeTab === 'rhythm' || usage.activeTab === 'sessions';
   const hasAnyActiveFilter =
     removableChips.length > 0 ||
     Boolean(usage.filters.searchQuery.trim()) ||
@@ -338,7 +339,6 @@ export function AnalyticsFilterToolbar({
     usage.filters.timeRange !== USAGE_ANALYTICS_DEFAULT_FILTERS.timeRange ||
     usage.filters.granularity !== 'auto' ||
     usage.filters.apiKeyHash === '__no_matching_api_key_id__';
-  const isRhythmTab = usage.activeTab === 'rhythm' || usage.activeTab === 'sessions';
   const activeMobileFilterCount =
     removableChips.length + (!isRhythmTab && usage.filters.granularity !== 'auto' ? 1 : 0);
   const activeResolvedGranularity =
@@ -357,7 +357,6 @@ export function AnalyticsFilterToolbar({
       : `${activeResolvedGranularityLabel} · ${t('common.all_filters', {
           defaultValue: 'All filters',
         })}`;
-
   const renderPrimaryFilterSelects = (): ReactNode => (
     <>
       <Select
@@ -536,7 +535,11 @@ export function AnalyticsFilterToolbar({
               usage.activeDataStale || usage.isTransitioning
                 ? t('usage_analytics.transitioning_hint')
                 : canExportCsv
-                  ? t(usage.activeTab === 'sessions' ? 'usage_analytics.sessions_export_hint' : 'usage_analytics.export_csv_hint')
+                  ? t(
+                      usage.activeTab === 'sessions'
+                        ? 'usage_analytics.sessions_export_hint'
+                        : 'usage_analytics.export_csv_hint'
+                    )
                   : t('usage_analytics.export_empty')
             }
           >
@@ -572,7 +575,6 @@ export function AnalyticsFilterToolbar({
                   }
                 />
               </div>
-
               {!isRhythmTab ? (
                 <SegmentedTabs<UsageAnalyticsGranularity>
                   variant="joined"
@@ -614,7 +616,6 @@ export function AnalyticsFilterToolbar({
                   }
                 />
               </div>
-
               <div className={styles.refreshControls}>
                 {hasAnyActiveFilter ? (
                   <Button type="button" variant="secondary" size="sm" onClick={usage.resetFilters}>
@@ -707,7 +708,7 @@ export function AnalyticsFilterToolbar({
               usage.resetFilters();
               setMobileFiltersOpen(false);
             }}
-            resetDisabled={activeMobileFilterCount === 0 && !usage.filters.searchQuery.trim()}
+            resetDisabled={!hasAnyActiveFilter}
           >
             <div className={styles.mobileFilterSheetStack}>
               {!isRhythmTab ? (
