@@ -556,33 +556,75 @@ export function FreshApiKeys({
   // `cpamp/governance/status` once so pause/resume and the policy column appear
   // without first opening a drawer. A failed probe stays graceful (the page
   // never reports a transport error for this optional capability).
-  const probeGovernanceCapability = useCallback(() => {
-    if (strategy === 'connect_external') {
-      governanceProbeRef.current += 1;
-      setGovernanceCapability({ kind: 'external_unsupported' });
-      return;
-    }
-    if (strategy === undefined) return;
-    const probe = ++governanceProbeRef.current;
-    const api = createGovernanceApi(client, { kind: 'admin', value: credential });
-    api
-      .getStatus()
-      .then((status) => {
-        if (governanceProbeRef.current !== probe) return;
-        setGovernanceCapability(deriveGovernanceCapability(status));
-      })
-      .catch((err) => {
-        if (governanceProbeRef.current !== probe) return;
-        setGovernanceCapability(deriveGovernanceCapability(null, err));
-      });
-  }, [strategy, client, credential]);
+  const governanceCapabilityRef = useRef<GovernanceCapabilityState>(governanceCapability);
+  governanceCapabilityRef.current = governanceCapability;
+  const lastGovernanceScopeRef = useRef<{
+    strategy: string | undefined;
+    client: PublicApiClient;
+    credential: string;
+  } | null>(null);
+
+  const probeGovernanceCapability = useCallback(
+    (options?: { preserveLoadedOnError?: boolean; resetToLoading?: boolean }) => {
+      if (strategy === 'connect_external') {
+        governanceProbeRef.current += 1;
+        setGovernanceCapability({ kind: 'external_unsupported' });
+        return;
+      }
+      if (strategy === undefined) {
+        governanceProbeRef.current += 1;
+        setGovernanceCapability({ kind: 'loading' });
+        return;
+      }
+      const probe = ++governanceProbeRef.current;
+      if (options?.resetToLoading) {
+        setGovernanceCapability({ kind: 'loading' });
+      }
+      const api = createGovernanceApi(client, { kind: 'admin', value: credential });
+      api
+        .getStatus()
+        .then((status) => {
+          if (governanceProbeRef.current !== probe) return;
+          setGovernanceCapability(deriveGovernanceCapability(status));
+        })
+        .catch((err) => {
+          if (governanceProbeRef.current !== probe) return;
+          const derived = deriveGovernanceCapability(null, err);
+          const currentKind = governanceCapabilityRef.current.kind;
+          const isLoaded =
+            currentKind === 'embedded_enabled' || currentKind === 'embedded_disabled';
+          const isAuthFailure =
+            err instanceof PublicApiError && err.kind === 'authentication';
+          if (
+            options?.preserveLoadedOnError &&
+            isLoaded &&
+            derived.kind === 'error' &&
+            !isAuthFailure
+          ) {
+            return;
+          }
+          setGovernanceCapability(derived);
+        });
+    },
+    [strategy, client, credential]
+  );
 
   useEffect(() => {
-    probeGovernanceCapability();
+    const prevScope = lastGovernanceScopeRef.current;
+    const sameAuthScope =
+      prevScope !== null &&
+      prevScope.client === client &&
+      prevScope.credential === credential;
+    const sameScope = sameAuthScope && prevScope.strategy === strategy;
+    lastGovernanceScopeRef.current = { strategy, client, credential };
+    probeGovernanceCapability({
+      preserveLoadedOnError: sameScope,
+      resetToLoading: prevScope !== null && !sameAuthScope,
+    });
     return () => {
       governanceProbeRef.current += 1;
     };
-  }, [probeGovernanceCapability, reloadToken]);
+  }, [probeGovernanceCapability, reloadToken, strategy, client, credential]);
 
   // Opening `/api-keys?key=<id>` from the policies workspace must work while
   // `/api-keys` is already mounted inside RetainedRoutePanel. The router
@@ -4105,7 +4147,7 @@ export function FreshApiKeys({
           initialWindow={detailIntent?.window ?? usageWindow}
           initialAction={detailIntent?.action}
           governanceCapability={governanceCapability}
-          onRetryGovernanceCapability={probeGovernanceCapability}
+          onRetryGovernanceCapability={() => probeGovernanceCapability()}
           onNavigateToPolicies={onNavigateToPolicies}
           onKeyChanged={() => void refresh(true)}
           client={client}

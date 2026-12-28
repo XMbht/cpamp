@@ -13,6 +13,7 @@ import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { Modal } from '@/components/ui/Modal';
 import { SegmentedTabs, type SegmentedTabItem } from '@/components/ui/SegmentedTabs';
 import { IconRefreshCw } from '@/components/ui/icons';
+import { useNotificationStore } from '@/stores/useNotificationStore';
 import { useHeaderRefresh } from '../../hooks/useHeaderRefresh';
 import { governanceText as g } from '../../i18n/governanceWorkspace';
 import { useFullWebLanguage } from '../useFullWebLanguage';
@@ -83,10 +84,21 @@ export function GovernanceWorkspacePage({
     onUnauthorizedRef.current = onUnauthorized;
   }, [onUnauthorized]);
 
+  const mountedRef = useRef(true);
+  const scopeGenRef = useRef(0);
+
   const guardedClient = useMemo<PublicApiClient>(() => {
+    // Bind scope generation to both client and credential so credential-only swaps retire old guards.
+    void credential;
+    const scopeGen = ++scopeGenRef.current;
     const guard = <T,>(promise: Promise<T>): Promise<T> =>
       promise.catch((err: unknown) => {
-        if (err instanceof PublicApiError && err.kind === 'authentication') {
+        if (
+          err instanceof PublicApiError &&
+          err.kind === 'authentication' &&
+          mountedRef.current &&
+          scopeGenRef.current === scopeGen
+        ) {
           onUnauthorizedRef.current?.();
         }
         throw err;
@@ -102,20 +114,25 @@ export function GovernanceWorkspacePage({
         ? { uploadArtifact: (body, auth) => guard(client.uploadArtifact!(body, auth)) }
         : {}),
     };
-    // onUnauthorizedRef is synced in an effect; the guard only reads the latest
-    // callback when a request rejects, never during render.
-  }, [client]);
-
+    // onUnauthorizedRef is synced in an effect; the guard is bound to a
+    // monotonic scope generation so even A -> B -> A swaps ignore stale auth errors.
+  }, [client, credential]);
   const api = useMemo<GovernanceApi>(
     () => createGovernanceApi(guardedClient, { kind: 'admin', value: credential }),
     [guardedClient, credential]
   );
+  const activeApiRef = useRef<GovernanceApi>(api);
+  activeApiRef.current = api;
 
   const [capability, setCapability] = useState<GovernanceCapabilityState>({ kind: 'loading' });
+  const [statusRefreshError, setStatusRefreshError] = useState<unknown>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
-  const mountedRef = useRef(true);
   const requestSeq = useRef(0);
+  const capabilityRef = useRef<GovernanceCapabilityState>(capability);
+  capabilityRef.current = capability;
+  const langRef = useRef(lang);
+  langRef.current = lang;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -126,33 +143,102 @@ export function GovernanceWorkspacePage({
 
   const loadStatus = useCallback(
     async (options?: { silent?: boolean }) => {
+      const targetApi = api;
+      if (!mountedRef.current || activeApiRef.current !== targetApi) return;
       const seq = ++requestSeq.current;
-      if (!options?.silent) setCapability({ kind: 'loading' });
+      if (!options?.silent) {
+        setCapability({ kind: 'loading' });
+        setStatusRefreshError(null);
+      }
       setRefreshing(true);
       try {
-        const status = await api.getStatus();
-        if (!mountedRef.current || requestSeq.current !== seq) return;
+        const status = await targetApi.getStatus();
+        if (
+          !mountedRef.current ||
+          activeApiRef.current !== targetApi ||
+          requestSeq.current !== seq
+        ) {
+          return;
+        }
+        setStatusRefreshError(null);
         setCapability(deriveGovernanceCapability(status));
       } catch (err) {
-        if (!mountedRef.current || requestSeq.current !== seq) return;
-        setCapability(deriveGovernanceCapability(null, err));
+        if (
+          !mountedRef.current ||
+          activeApiRef.current !== targetApi ||
+          requestSeq.current !== seq
+        ) {
+          return;
+        }
+        const derived = deriveGovernanceCapability(null, err);
+        const currentKind = capabilityRef.current.kind;
+        const isLoadedWorkspace =
+          currentKind === 'embedded_enabled' || currentKind === 'embedded_disabled';
+        const isAuthFailure =
+          err instanceof PublicApiError && err.kind === 'authentication';
+        if (
+          options?.silent &&
+          isLoadedWorkspace &&
+          derived.kind === 'error' &&
+          !isAuthFailure
+        ) {
+          // Preserve the loaded workspace and any unsaved form state during
+          // transient status revalidation failures; surface non-blocking feedback.
+          setStatusRefreshError(err);
+          const activeLang = langRef.current;
+          useNotificationStore
+            .getState()
+            .showNotification(
+              g(activeLang, 'uxStatusRefreshStaleToast', {
+                detail: formatGovernanceError(err, activeLang),
+              }),
+              'warning'
+            );
+          return;
+        }
+        setStatusRefreshError(null);
+        setCapability(derived);
       } finally {
-        if (mountedRef.current && requestSeq.current === seq) setRefreshing(false);
+        if (
+          mountedRef.current &&
+          activeApiRef.current === targetApi &&
+          requestSeq.current === seq
+        ) {
+          setRefreshing(false);
+        }
       }
     },
     [api]
   );
 
   useEffect(() => {
+    const targetApi = api;
     const seq = ++requestSeq.current;
-    void api
+    setRefreshing(false);
+    setStatusRefreshError(null);
+    setCapability({ kind: 'loading' });
+    void targetApi
       .getStatus()
       .then((next) => {
-        if (!mountedRef.current || requestSeq.current !== seq) return;
+        if (
+          !mountedRef.current ||
+          activeApiRef.current !== targetApi ||
+          requestSeq.current !== seq
+        ) {
+          return;
+        }
+        setStatusRefreshError(null);
         setCapability(deriveGovernanceCapability(next));
       })
       .catch((err) => {
-        if (!mountedRef.current || requestSeq.current !== seq) return;
+        if (
+          !mountedRef.current ||
+          activeApiRef.current !== targetApi ||
+          requestSeq.current !== seq
+        ) {
+          return;
+        }
+        setStatusRefreshError(null);
         setCapability(deriveGovernanceCapability(null, err));
       });
   }, [api]);
@@ -388,6 +474,16 @@ export function GovernanceWorkspacePage({
           title={g(lang, 'statusEmbeddedDisabledHelp')}
         >
           {g(lang, 'statusEmbeddedDisabled')}
+        </DrawerStatusPill>
+      ) : null}
+      {statusRefreshError ? (
+        <DrawerStatusPill
+          tone="warning"
+          dot
+          testId="governance-status-stale-pill"
+          title={formatGovernanceError(statusRefreshError, lang)}
+        >
+          {g(lang, 'uxStatusRefreshStale')}
         </DrawerStatusPill>
       ) : null}
       {refreshButton}

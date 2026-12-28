@@ -67,6 +67,7 @@ import {
   localizeDecisionOutcome,
   localizeDecisionReason,
   resolveEffectiveKeyStatus,
+  summarizeActiveKeyHolds,
 } from './governanceIntent';
 import styles from './governance.module.scss';
 
@@ -1833,6 +1834,12 @@ function KeyGovernanceEmbedded(
     capability.kind,
     lang
   );
+  const activeHold = summarizeActiveKeyHolds(effective, lang);
+  const showHoldSummaryBanner =
+    activeHold !== null &&
+    effectiveStatus.tone !== 'danger' &&
+    effectiveStatus.label !== g(lang, 'uxKeyEffectiveReadOnly') &&
+    effectiveStatus.label !== g(lang, 'uxKeyEffectivePaused');
   const quotaRules = effective?.quotaRules ?? [];
   const softHolds = effective?.softHolds ?? [];
   const sharedPools = effective?.sharedPools ?? [];
@@ -2033,6 +2040,21 @@ function KeyGovernanceEmbedded(
             {effective.enforcementStatus === 'pending' ? (
               <DrawerNotice tone="info" testId="key-gov-pending-notice">
                 {g(lang, 'uxKeyEffectivePendingDetail')}
+              </DrawerNotice>
+            ) : null}
+
+            {showHoldSummaryBanner && activeHold ? (
+              <DrawerNotice
+                tone={effective.enforcementStatus === 'pending' ? 'warning' : 'danger'}
+                testId="key-gov-active-hold-banner"
+                title={g(
+                  lang,
+                  effective.enforcementStatus === 'pending'
+                    ? 'uxKeyEffectiveHoldPendingTitle'
+                    : 'uxKeyEffectiveHoldActive'
+                )}
+              >
+                {activeHold.detail}
               </DrawerNotice>
             ) : null}
 

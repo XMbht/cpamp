@@ -61,6 +61,7 @@ vi.mock('@/components/ui/Drawer', () => ({
     footer,
     children,
     onClose,
+    onBeforeClose,
     closeDisabled,
   }: {
     open: boolean;
@@ -68,6 +69,7 @@ vi.mock('@/components/ui/Drawer', () => ({
     footer?: unknown;
     children?: unknown;
     onClose?: () => void;
+    onBeforeClose?: () => boolean | Promise<boolean>;
     closeDisabled?: boolean;
   }) =>
     open ? (
@@ -78,7 +80,16 @@ vi.mock('@/components/ui/Drawer', () => ({
           data-testid="mock-drawer-close"
           disabled={closeDisabled}
           onClick={() => {
-            if (!closeDisabled) onClose?.();
+            if (closeDisabled) return;
+            const allowed = onBeforeClose ? onBeforeClose() : true;
+            if (allowed === false) return;
+            if (allowed && typeof (allowed as Promise<boolean>).then === 'function') {
+              void (allowed as Promise<boolean>).then((ok) => {
+                if (ok) onClose?.();
+              });
+              return;
+            }
+            onClose?.();
           }}
         />
         {title as never}
@@ -93,6 +104,7 @@ vi.mock('./GovernancePoliciesPanel', () => ({
     readOnly: boolean;
     onNavigateToKey?: (apiKeyId: string) => void;
     onDataChanged?: () => void;
+    onStatusRefreshNeeded?: () => void;
     workspaceBarLeading?: ReactNode;
     workspaceBarActions?: ReactNode;
   }) => (
@@ -106,7 +118,11 @@ vi.mock('./GovernancePoliciesPanel', () => ({
         data-testid="policies-navigate-key"
         onClick={() => props.onNavigateToKey?.('key-1')}
       />
-      <button type="button" data-testid="policies-notify-changed" onClick={props.onDataChanged} />
+      <button
+        type="button"
+        data-testid="policies-notify-changed"
+        onClick={props.onStatusRefreshNeeded ?? props.onDataChanged}
+      />
     </div>
   ),
 }));
@@ -930,8 +946,225 @@ describe('Shared pools and global governance', () => {
       expect(nodeByTestId(renderer!, 'governance-unsaved-confirm-modal')).toBeTruthy();
       expect(renderer!.root.findByType(GlobalGovernancePanel)).toBeTruthy();
     });
-  });
 
+    it('preserves the loaded workspace and shows a non-blocking stale pill when silent status refresh fails transiently', async () => {
+      let statusCalls = 0;
+      const baseClient = clientForResources(enabledStatus);
+      const client: PublicApiClient = {
+        ...baseClient,
+        get: <T = unknown>(resource: string, credential?: Parameters<PublicApiClient['get']>[1]) => {
+          if (resource === 'cpamp/governance/status') {
+            statusCalls += 1;
+            if (statusCalls === 2) {
+              return Promise.reject(new PublicApiError('network'));
+            }
+          }
+          return baseClient.get<T>(resource, credential);
+        },
+      };
+      await mountPage(client, '/policies?tab=pools');
+      expect(renderer!.root.findByType(SharedQuotaPoolsPanel)).toBeTruthy();
+      expect(
+        renderer!.root.findAllByProps({ 'data-testid': 'governance-status-stale-pill' })
+      ).toHaveLength(0);
+
+      // Manual refresh hits a transient status failure: workspace stays mounted with a stale pill.
+      await act(async () => {
+        renderer!.root
+          .findByProps({ 'data-testid': 'governance-refresh-btn' })
+          .props.onClick();
+      });
+      await flush();
+      expect(statusCalls).toBe(2);
+      expect(renderer!.root.findByType(SharedQuotaPoolsPanel)).toBeTruthy();
+      expect(renderer!.root.findAllByProps({ 'data-testid': 'governance-error' })).toHaveLength(0);
+      expect(nodeByTestId(renderer!, 'governance-status-stale-pill')).toBeTruthy();
+
+      // A subsequent successful refresh clears the stale pill.
+      await act(async () => {
+        renderer!.root
+          .findByProps({ 'data-testid': 'governance-refresh-btn' })
+          .props.onClick();
+      });
+      await flush();
+      expect(statusCalls).toBe(3);
+      expect(
+        renderer!.root.findAllByProps({ 'data-testid': 'governance-status-stale-pill' })
+      ).toHaveLength(0);
+    });
+
+    it('scopes auth failures, refreshing state, and late status refreshes to the active credential', async () => {
+      const onUnauthorized = vi.fn();
+      let rejectOldRefresh!: (err: unknown) => void;
+      const oldRefreshPromise = new Promise<GovernanceStatusView>((_resolve, reject) => {
+        rejectOldRefresh = reject;
+      });
+      const pendingNewBootstrap = deferred<GovernanceStatusView>();
+      let oldCalls = 0;
+      let newCalls = 0;
+
+      const oldBase = clientForResources(enabledStatus);
+      const oldClient: PublicApiClient = {
+        ...oldBase,
+        get: <T = unknown>(resource: string, credential?: Parameters<PublicApiClient['get']>[1]) => {
+          if (resource === 'cpamp/governance/status') {
+            oldCalls += 1;
+            if (oldCalls === 1) return Promise.resolve(enabledStatus as unknown as T);
+            return oldRefreshPromise as unknown as Promise<T>;
+          }
+          return oldBase.get<T>(resource, credential);
+        },
+      };
+
+      const newBase = clientForResources(enabledStatus);
+      const newClient: PublicApiClient = {
+        ...newBase,
+        get: <T = unknown>(resource: string, credential?: Parameters<PublicApiClient['get']>[1]) => {
+          if (resource === 'cpamp/governance/status') {
+            newCalls += 1;
+            if (newCalls === 1) return pendingNewBootstrap.promise as unknown as Promise<T>;
+          }
+          return newBase.get<T>(resource, credential);
+        },
+      };
+
+      await act(async () => {
+        renderer = create(
+          <MemoryRouter initialEntries={['/policies?tab=policies']}>
+            <GovernanceWorkspacePage
+              client={oldClient}
+              credential="cred-old"
+              onUnauthorized={onUnauthorized}
+            />
+          </MemoryRouter>
+        );
+      });
+      await flush();
+      const staleOnDataChanged = renderer!.root.findByProps({
+        'data-testid': 'policies-notify-changed',
+      }).props.onClick as () => void;
+      expect(typeof staleOnDataChanged).toBe('function');
+
+      // Start a manual refresh on the old scope so `refreshing` becomes true.
+      await act(async () => {
+        renderer!.root
+          .findByProps({ 'data-testid': 'governance-refresh-btn' })
+          .props.onClick();
+      });
+      expect(
+        renderer!.root.findByProps({ 'data-testid': 'governance-refresh-btn' }).props.loading
+      ).toBe(true);
+      expect(oldCalls).toBe(2);
+
+      // Swap to a new credential/client while the old refresh is still in flight.
+      await act(async () => {
+        renderer!.update(
+          <MemoryRouter initialEntries={['/policies?tab=policies']}>
+            <GovernanceWorkspacePage
+              client={newClient}
+              credential="cred-new"
+              onUnauthorized={onUnauthorized}
+            />
+          </MemoryRouter>
+        );
+      });
+      await flush();
+
+      // Late callback captured from the old scope must not start a probe on oldClient
+      // or invalidate the new scope's bootstrap sequence.
+      await act(async () => {
+        staleOnDataChanged();
+      });
+      await flush();
+      expect(oldCalls).toBe(2);
+
+      // Old scope rejecting with 401 must NOT fire onUnauthorized for the replacement session.
+      await act(async () => {
+        rejectOldRefresh(new PublicApiError('authentication', 401));
+      });
+      await flush();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+
+      // Resolve new scope bootstrap -> workspace loads and refresh button is not stuck disabled.
+      await act(async () => {
+        pendingNewBootstrap.resolve(enabledStatus);
+      });
+      await flush();
+      expect(
+        renderer!.root.findByProps({ 'data-testid': 'governance-refresh-btn' }).props.loading
+      ).toBe(false);
+      expect(newCalls).toBe(1);
+    });
+
+    it('ignores a stale 401 from an earlier scope even after an A -> B -> A credential cycle', async () => {
+      const onUnauthorized = vi.fn();
+      let rejectFirstA!: (err: unknown) => void;
+      let aCalls = 0;
+      const baseA = clientForResources(enabledStatus);
+      const clientA: PublicApiClient = {
+        ...baseA,
+        get: <T = unknown>(resource: string, credential?: Parameters<PublicApiClient['get']>[1]) => {
+          if (resource === 'cpamp/governance/status') {
+            aCalls += 1;
+            if (aCalls === 1) {
+              return new Promise<T>((_res, rej) => {
+                rejectFirstA = rej;
+              });
+            }
+          }
+          return baseA.get<T>(resource, credential);
+        },
+      };
+      const clientB = clientForResources(enabledStatus);
+
+      // Mount scope A (gen 1) with an in-flight status probe.
+      await act(async () => {
+        renderer = create(
+          <MemoryRouter initialEntries={['/policies']}>
+            <GovernanceWorkspacePage
+              client={clientA}
+              credential="cred-a"
+              onUnauthorized={onUnauthorized}
+            />
+          </MemoryRouter>
+        );
+      });
+      await flush();
+
+      // Swap to scope B (gen 2), then back to scope A (gen 3).
+      await act(async () => {
+        renderer!.update(
+          <MemoryRouter initialEntries={['/policies']}>
+            <GovernanceWorkspacePage
+              client={clientB}
+              credential="cred-b"
+              onUnauthorized={onUnauthorized}
+            />
+          </MemoryRouter>
+        );
+      });
+      await flush();
+      await act(async () => {
+        renderer!.update(
+          <MemoryRouter initialEntries={['/policies']}>
+            <GovernanceWorkspacePage
+              client={clientA}
+              credential="cred-a"
+              onUnauthorized={onUnauthorized}
+            />
+          </MemoryRouter>
+        );
+      });
+      await flush();
+
+      // Late 401 from the first A generation must NOT fire onUnauthorized on the restored A session.
+      await act(async () => {
+        rejectFirstA(new PublicApiError('authentication', 401));
+      });
+      await flush();
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    });
+  });
   describe('SharedQuotaPoolsPanel', () => {
     async function mountPools(
       api: GovernanceApi,
@@ -1387,6 +1620,130 @@ describe('Shared pools and global governance', () => {
       expect(listPools.mock.calls.length).toBeGreaterThan(1);
     });
 
+    it('reloads a conflicted pool in-place and preserves reload error and lock on transient failure', async () => {
+      const updatePool = vi.fn(async () => {
+        throw new PublicApiError('http', 409, undefined, 'governance_revision_conflict');
+      });
+      const freshPool: PoolView = {
+        ...basePool,
+        name: 'Server updated pool',
+        revision: 7,
+      };
+      let getPoolCalls = 0;
+      let resolveSecondReload!: (pool: PoolView) => void;
+      const getPool = vi.fn(() => {
+        getPoolCalls += 1;
+        if (getPoolCalls === 1) return Promise.reject(new PublicApiError('network'));
+        if (getPoolCalls === 2) {
+          return new Promise<PoolView>((resolve) => {
+            resolveSecondReload = resolve;
+          });
+        }
+        return Promise.resolve(freshPool);
+      });
+      const api = makeGovernanceApi({ updatePool, getPool });
+      const { client } = makeClient();
+      await mountPools(api, client);
+      await openRowMenu(poolId, g('en', 'edit'));
+      await changeInput(renderer!, 'pool-name-input', 'Local conflicted rename');
+      await act(async () => {
+        renderer!.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() });
+      });
+      await flush();
+      expect(nodeByTestId(renderer!, 'pool-editor-conflict-notice')).toBeTruthy();
+      expect(buttonByTestId(renderer!, 'pool-editor-save').props.disabled).toBe(true);
+
+      // First reload fails transiently: drawer stays open, Save stays locked, error persists across edits.
+      await act(async () => {
+        buttonByTestId(renderer!, 'pool-editor-conflict-reload').props.onClick();
+      });
+      await flush();
+      expect(nodeByTestId(renderer!, 'pool-editor-drawer')).toBeTruthy();
+      expect(buttonByTestId(renderer!, 'pool-editor-save').props.disabled).toBe(true);
+      expect(textOf(nodeByTestId(renderer!, 'pool-editor-conflict-notice'))).toContain(
+        'Network request failed. Check the connection and try again.'
+      );
+      await changeInput(renderer!, 'pool-name-input', 'Edited during conflict');
+      expect(textOf(nodeByTestId(renderer!, 'pool-editor-conflict-notice'))).toContain(
+        'Network request failed. Check the connection and try again.'
+      );
+
+      // Second reload starts: form inputs are disabled while reload is pending so edits cannot race.
+      await act(async () => {
+        buttonByTestId(renderer!, 'pool-editor-conflict-reload').props.onClick();
+      });
+      expect(inputByTestId(renderer!, 'pool-name-input').props.disabled).toBe(true);
+
+      // Opening discard confirmation while reload is pending cancels the pending reload
+      // so its late resolution cannot overwrite the draft or dismiss confirm_discard.
+      await act(async () => {
+        nodeByTestId(renderer!, 'mock-drawer-close').props.onClick();
+      });
+      await flush();
+      expect(nodeByTestId(renderer!, 'pool-discard-subview')).toBeTruthy();
+      await act(async () => {
+        resolveSecondReload(freshPool);
+      });
+      await flush();
+      expect(nodeByTestId(renderer!, 'pool-discard-subview')).toBeTruthy();
+      await act(async () => {
+        nodeByTestId(renderer!, 'pool-discard-keep').props.onClick();
+      });
+      await flush();
+      expect(inputByTestId(renderer!, 'pool-name-input').props.value).toBe('Edited during conflict');
+
+      // Third reload succeeds cleanly: loads fresh pool, clears conflict, unlocks Save, and resets dirty state.
+      await act(async () => {
+        buttonByTestId(renderer!, 'pool-editor-conflict-reload').props.onClick();
+      });
+      await flush();
+      expect(
+        renderer!.root.findAllByProps({ 'data-testid': 'pool-editor-conflict-notice' })
+      ).toHaveLength(0);
+      expect(inputByTestId(renderer!, 'pool-name-input').props.value).toBe('Server updated pool');
+      expect(inputByTestId(renderer!, 'pool-name-input').props.disabled).toBe(false);
+      expect(buttonByTestId(renderer!, 'pool-editor-save').props.disabled).toBe(false);
+
+      // Closing cleanly after reload succeeds immediately without a discard prompt.
+      await act(async () => {
+        nodeByTestId(renderer!, 'mock-drawer-close').props.onClick();
+      });
+      await flush();
+      expect(renderer!.root.findAllByProps({ 'data-testid': 'pool-discard-subview' })).toHaveLength(
+        0
+      );
+      expect(renderer!.root.findAllByProps({ 'data-testid': 'pool-editor-drawer' })).toHaveLength(
+        0
+      );
+    });
+
+    it('does not mark pool editor dirty when revealing an empty rule model selector', async () => {
+      const api = makeGovernanceApi();
+      const { client } = makeClient();
+      await mountPools(api, client);
+      await openRowMenu(poolId, g('en', 'edit'));
+
+      const ruleItem = nodeByTestId(renderer!, 'pool-rule-item-0');
+      const addModelFilterBtn = ruleItem
+        .findAllByType('button')
+        .find((btn) => textOf(btn).includes('Limit to specific model'));
+      expect(addModelFilterBtn).toBeTruthy();
+      await act(async () => {
+        addModelFilterBtn!.props.onClick();
+      });
+      await flush();
+
+      await act(async () => {
+        nodeByTestId(renderer!, 'mock-drawer-close').props.onClick();
+      });
+      await flush();
+      expect(renderer!.root.findAllByProps({ 'data-testid': 'pool-discard-subview' })).toHaveLength(
+        0
+      );
+      expect(renderer!.root.findAllByProps({ 'data-testid': 'pool-editor-drawer' })).toHaveLength(
+        0
+      );
+    });
     it('blocks deleting a pool with members and surfaces a 409 governance_pool_in_use', async () => {
       const deletePool = vi.fn(async () => {
         throw new PublicApiError('http', 409, undefined, 'governance_pool_in_use');
@@ -1978,6 +2335,85 @@ describe('Shared pools and global governance', () => {
       await flush();
       expect(textOf(renderer!.root.findByProps({ 'data-testid': 'mock-drawer' }))).toContain(
         'Second pool'
+      );
+    });
+
+    it('guards unsaved PoolEditorDrawer closes with a discard subview and clears rule errors on edit', async () => {
+      const api = makeGovernanceApi({ listPools: vi.fn(async () => [basePool]) });
+      const { client } = makeClient();
+      await mountPools(api, client);
+
+      // Open create drawer and close immediately while clean -> no prompt.
+      await act(async () => {
+        nodeByTestId(renderer!, 'pool-create-btn').props.onClick();
+      });
+      await flush();
+      await act(async () => {
+        nodeByTestId(renderer!, 'mock-drawer-close').props.onClick();
+      });
+      await flush();
+      expect(renderer!.root.findAllByProps({ 'data-testid': 'pool-editor-drawer' })).toHaveLength(
+        0
+      );
+
+      // Reopen, enter invalid rule limit, submit to show error, then fix limit to clear immediately.
+      await act(async () => {
+        nodeByTestId(renderer!, 'pool-create-btn').props.onClick();
+      });
+      await flush();
+      await changeInput(renderer!, 'pool-name-input', 'Draft shared pool');
+      await changeInput(renderer!, 'pool-rule-limit-0', '0');
+      await act(async () => {
+        renderer!.root
+          .findByType('form')
+          .props.onSubmit({ preventDefault: vi.fn() });
+      });
+      await flush();
+      expect(textOf(nodeByTestId(renderer!, 'pool-editor-drawer'))).toContain(
+        'Limit must be a positive integer.'
+      );
+
+      await changeInput(renderer!, 'pool-rule-limit-0', '500');
+      expect(textOf(nodeByTestId(renderer!, 'pool-editor-drawer'))).not.toContain(
+        'Limit must be a positive integer.'
+      );
+
+      // Attempt close via Drawer onBeforeClose -> opens discard confirmation subview.
+      await act(async () => {
+        nodeByTestId(renderer!, 'mock-drawer-close').props.onClick();
+      });
+      await flush();
+      expect(nodeByTestId(renderer!, 'pool-discard-subview')).toBeTruthy();
+
+      // Hidden form must ignore submission attempts while the discard subview is active.
+      await act(async () => {
+        renderer!.root.findByType('form').props.onSubmit({ preventDefault: vi.fn() });
+      });
+      await flush();
+      expect(nodeByTestId(renderer!, 'pool-discard-subview')).toBeTruthy();
+      expect(api.createPool).not.toHaveBeenCalled();
+
+      // Keep editing returns to form with edits preserved.
+      await act(async () => {
+        nodeByTestId(renderer!, 'pool-discard-keep').props.onClick();
+      });
+      await flush();
+      expect(
+        renderer!.root.findAllByProps({ 'data-testid': 'pool-discard-subview' })
+      ).toHaveLength(0);
+      expect(inputByTestId(renderer!, 'pool-name-input').props.value).toBe('Draft shared pool');
+
+      // Confirming discard closes the editor drawer.
+      await act(async () => {
+        nodeByTestId(renderer!, 'mock-drawer-close').props.onClick();
+      });
+      await flush();
+      await act(async () => {
+        nodeByTestId(renderer!, 'pool-discard-confirm').props.onClick();
+      });
+      await flush();
+      expect(renderer!.root.findAllByProps({ 'data-testid': 'pool-editor-drawer' })).toHaveLength(
+        0
       );
     });
 

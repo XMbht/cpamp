@@ -16,6 +16,7 @@ import {
   acquireOverlayScrollLock,
   getOverlayFocusableElements,
   hasOpenModal,
+  hasOpenSelect,
   isTopmostDrawer,
   registerOpenDrawer,
 } from './overlayEscapeStack';
@@ -251,6 +252,7 @@ export function Drawer({
         if (
           !token ||
           hasOpenModal() ||
+          hasOpenSelect() ||
           event.defaultPrevented ||
           !isTopmostDrawer(token)
         ) {

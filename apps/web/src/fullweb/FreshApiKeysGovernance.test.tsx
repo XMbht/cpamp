@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FreshApiKeys } from './FreshApiKeys';
 import { FreshManagedResources } from './FreshManagedResources';
 import { DropdownMenu } from '../components/ui/DropdownMenu';
-import type { PublicApiClient } from './publicApi';
+import { PublicApiError, type PublicApiClient } from './publicApi';
 import type { Key } from './freshKeyMetadata';
 import i18n from '../i18n';
 
@@ -976,5 +976,129 @@ describe('FreshApiKeys deep-link intent lifecycle', () => {
     const opened = detailsStub();
     expect(opened).toHaveLength(1);
     expect(opened[0].props['data-key-id']).toBe(keyBId);
+  });
+
+  it('preserves a loaded embedded capability across transient reloadToken status failures while honoring 501 loss', async () => {
+    let statusCalls = 0;
+    const { client } = makeClient({
+      status: () => {
+        statusCalls += 1;
+        if (statusCalls === 1) return Promise.resolve(enabledStatus);
+        if (statusCalls === 2) return Promise.reject(new PublicApiError('network'));
+        return Promise.reject(
+          new PublicApiError('http', 501, undefined, 'governance_unsupported_in_external_mode')
+        );
+      },
+    });
+    const renderWithReload = (reloadToken: number) => (
+      <MemoryRouter initialEntries={[`/api-keys?key=${keyId}&tab=governance`]}>
+        <FreshApiKeys
+          client={client}
+          credential="test-admin"
+          strategy="new_managed"
+          reloadToken={reloadToken}
+          onUnauthorized={vi.fn()}
+          onCreationPending={vi.fn()}
+        />
+      </MemoryRouter>
+    );
+
+    await act(async () => {
+      renderer = create(renderWithReload(0));
+    });
+    await flush();
+    expect(detailsStub()).toHaveLength(1);
+    expect(detailsStub()[0].props['data-governance-kind']).toBe('embedded_enabled');
+
+    // Transient failure on same-scope reloadToken preserves loaded embedded state.
+    await act(async () => {
+      renderer!.update(renderWithReload(1));
+    });
+    await flush();
+    expect(statusCalls).toBe(2);
+    expect(detailsStub()[0].props['data-governance-kind']).toBe('embedded_enabled');
+
+    // Explicit 501 capability loss still transitions to external_unsupported.
+    await act(async () => {
+      renderer!.update(renderWithReload(2));
+    });
+    await flush();
+    expect(statusCalls).toBe(3);
+    expect(detailsStub()[0].props['data-governance-kind']).toBe('external_unsupported');
+  });
+
+  it('clears stale governance capability when credential changes or strategy becomes undefined', async () => {
+    let resolveSecond!: (value: typeof enabledStatus) => void;
+    const { client: clientA } = makeClient({
+      status: () => Promise.resolve(enabledStatus),
+    });
+    const { client: clientB } = makeClient({
+      status: () =>
+        new Promise<typeof enabledStatus>((resolve) => {
+          resolveSecond = resolve;
+        }),
+    });
+    await act(async () => {
+      renderer = create(
+        <MemoryRouter initialEntries={[`/api-keys?key=${keyId}&tab=governance`]}>
+          <FreshApiKeys
+            client={clientA}
+            credential="admin-a"
+            strategy="new_managed"
+            onUnauthorized={vi.fn()}
+            onCreationPending={vi.fn()}
+          />
+        </MemoryRouter>
+      );
+    });
+    await flush();
+    const rowMenuKeys = () =>
+      renderer!.root
+        .findAllByType(DropdownMenu)
+        .flatMap((menu) => (menu.props.items as Array<{ key: string }>).map((item) => item.key));
+    expect(detailsStub()[0].props['data-governance-kind']).toBe('embedded_enabled');
+    expect(rowMenuKeys()).toContain('pause');
+
+    // Swapping to a new session resets capability to loading immediately while probing
+    // (pause control from admin-a must not leak into admin-b while status is pending).
+    await act(async () => {
+      renderer!.update(
+        <MemoryRouter initialEntries={[`/api-keys?key=${keyId}&tab=governance`]}>
+          <FreshApiKeys
+            client={clientB}
+            credential="admin-b"
+            strategy="new_managed"
+            onUnauthorized={vi.fn()}
+            onCreationPending={vi.fn()}
+          />
+        </MemoryRouter>
+      );
+    });
+    await flush();
+    expect(rowMenuKeys()).not.toContain('pause');
+
+    // Once admin-b's probe resolves enabled, governance controls activate for admin-b.
+    await act(async () => {
+      resolveSecond(enabledStatus);
+    });
+    await flush();
+    expect(rowMenuKeys()).toContain('pause');
+
+    // Transitioning strategy back to undefined must clear the old capability rather than retaining it.
+    await act(async () => {
+      renderer!.update(
+        <MemoryRouter initialEntries={[`/api-keys?key=${keyId}&tab=governance`]}>
+          <FreshApiKeys
+            client={clientB}
+            credential="admin-b"
+            strategy={undefined}
+            onUnauthorized={vi.fn()}
+            onCreationPending={vi.fn()}
+          />
+        </MemoryRouter>
+      );
+    });
+    await flush();
+    expect(rowMenuKeys()).not.toContain('pause');
   });
 });

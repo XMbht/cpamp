@@ -192,19 +192,53 @@ export function SharedQuotaPoolsPanel({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [editorOpen, setEditorOpen] = useState(false);
+  const [editorSubView, setEditorSubView] = useState<'form' | 'confirm_discard'>('form');
   const [editorState, setEditorState] = useState<EditorState>({
     mode: 'create',
     pool: null,
     name: '',
     rules: [],
   });
+  const [editorBaselineSerialized, setEditorBaselineSerialized] = useState('');
   const [editorFieldErrors, setEditorFieldErrors] = useState<Record<string, string>>({});
   const [editorSubmitError, setEditorSubmitError] = useState<string | null>(null);
   const [editorConflict, setEditorConflict] = useState(false);
+  const editorConflictRef = useRef(editorConflict);
+  editorConflictRef.current = editorConflict;
+  const [editorReloadingConflict, setEditorReloadingConflict] = useState(false);
   const [editorSaving, setEditorSaving] = useState(false);
+  const editorReloadSeqRef = useRef(0);
+  const editorSessionRef = useRef<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    poolId: string | null;
+  }>({ open: editorOpen, mode: editorState.mode, poolId: editorState.pool?.id ?? null });
+  editorSessionRef.current = {
+    open: editorOpen,
+    mode: editorState.mode,
+    poolId: editorState.pool?.id ?? null,
+  };
 
+  const serializePoolEditorDraft = useCallback(
+    (poolName: string, poolRules: QuotaRuleDraft[]): string =>
+      JSON.stringify({
+        name: poolName,
+        rules: poolRules.map(
+          ({ key: _ruleKey, showModelSelector: _showModelSelector, ...rest }) => rest
+        ),
+      }),
+    []
+  );
+
+  const editorDirty = useMemo(() => {
+    if (!editorOpen || !editorBaselineSerialized) return false;
+    return (
+      serializePoolEditorDraft(editorState.name, editorState.rules) !== editorBaselineSerialized
+    );
+  }, [editorOpen, editorBaselineSerialized, editorState.name, editorState.rules, serializePoolEditorDraft]);
   selectedPoolIdRef.current = selectedPoolId;
-
+  const editorRulesRef = useRef<QuotaRuleDraft[]>(editorState.rules);
+  editorRulesRef.current = editorState.rules;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -479,6 +513,12 @@ export function SharedQuotaPoolsPanel({
       setDetailDeleteBlocked(false);
     },
     detailMutating
+  );
+
+  useDrawerSubViewEscape(
+    editorOpen && editorSubView === 'confirm_discard',
+    () => setEditorSubView('form'),
+    editorSaving
   );
 
   const keyById = useMemo(() => new Map(keys.map((item) => [item.id, item] as const)), [keys]);
@@ -919,13 +959,18 @@ export function SharedQuotaPoolsPanel({
     if (readOnly) return;
     setActionError(null);
     setConflictReload(false);
+    const initialRules = [createEmptyQuotaRuleDraft('pool')];
     setEditorState({
       mode: 'create',
       pool: null,
       name: '',
-      rules: [createEmptyQuotaRuleDraft('pool')],
+      rules: initialRules,
     });
+    setEditorBaselineSerialized(serializePoolEditorDraft('', initialRules));
+    setEditorSubView('form');
     setEditorFieldErrors({});
+    editorReloadSeqRef.current += 1;
+    setEditorReloadingConflict(false);
     setEditorSubmitError(null);
     setEditorConflict(false);
     setEditorOpen(true);
@@ -939,16 +984,21 @@ export function SharedQuotaPoolsPanel({
     setActionError(null);
     setConflictReload(false);
     closeDetail();
+    const initialRules =
+      pool.rules.length > 0
+        ? pool.rules.map((rule) => quotaRuleViewToDraft(rule, 'pool'))
+        : [createEmptyQuotaRuleDraft('pool')];
     setEditorState({
       mode: 'edit',
       pool,
       name: pool.name,
-      rules:
-        pool.rules.length > 0
-          ? pool.rules.map((rule) => quotaRuleViewToDraft(rule, 'pool'))
-          : [createEmptyQuotaRuleDraft('pool')],
+      rules: initialRules,
     });
+    setEditorBaselineSerialized(serializePoolEditorDraft(pool.name, initialRules));
+    setEditorSubView('form');
     setEditorFieldErrors({});
+    editorReloadSeqRef.current += 1;
+    setEditorReloadingConflict(false);
     setEditorSubmitError(null);
     setEditorConflict(false);
     setEditorOpen(true);
@@ -959,13 +1009,143 @@ export function SharedQuotaPoolsPanel({
 
   const closeEditor = () => {
     if (editorSaving) return;
+    editorReloadSeqRef.current += 1;
+    setEditorReloadingConflict(false);
+    setEditorSubView('form');
     setEditorOpen(false);
   };
+  const handleEditorBeforeClose = () => {
+    if (editorSaving) return false;
+    if (editorSubView === 'confirm_discard') return false;
+    if (editorDirty) {
+      // Cancel any in-flight conflict reload so a late response cannot overwrite
+      // or dismiss the discard confirmation subview.
+      editorReloadSeqRef.current += 1;
+      setEditorReloadingConflict(false);
+      setEditorSubView('confirm_discard');
+      if (editorBodyRef.current) {
+        editorBodyRef.current.scrollTop = 0;
+      }
+      return false;
+    }
+    return true;
+  };
 
+  const requestCloseEditor = () => {
+    if (editorSaving) return;
+    if (editorDirty) {
+      editorReloadSeqRef.current += 1;
+      setEditorReloadingConflict(false);
+      setEditorSubView('confirm_discard');
+      if (editorBodyRef.current) {
+        editorBodyRef.current.scrollTop = 0;
+      }
+      return;
+    }
+    closeEditor();
+  };
+
+  const handleEditorRulesChange = useCallback((nextRules: QuotaRuleDraft[]) => {
+    const prevRules = editorRulesRef.current;
+    editorRulesRef.current = nextRules;
+    setEditorState((prev) => ({ ...prev, rules: nextRules }));
+
+    const prevByKey = new Map(prevRules.map((item) => [item.key, item]));
+    const nextByKey = new Map(nextRules.map((item) => [item.key, item]));
+    const touchedKeys = new Set<string>();
+    for (const prevRule of prevRules) {
+      if (!nextByKey.has(prevRule.key)) touchedKeys.add(prevRule.key);
+    }
+    for (const nextRule of nextRules) {
+      const prevRule = prevByKey.get(nextRule.key);
+      if (!prevRule || prevRule !== nextRule) touchedKeys.add(nextRule.key);
+    }
+    const lengthChanged = prevRules.length !== nextRules.length;
+    if (!lengthChanged && touchedKeys.size === 0) return;
+
+    setEditorFieldErrors((prevErrs) => {
+      let nextErrs: Record<string, string> | null = null;
+      if (lengthChanged && '__rules' in prevErrs) {
+        nextErrs = { ...prevErrs };
+        delete nextErrs.__rules;
+      }
+      for (const key of Object.keys(prevErrs)) {
+        const sep = key.indexOf(':');
+        if (sep <= 0) continue;
+        if (touchedKeys.has(key.slice(0, sep))) {
+          if (!nextErrs) nextErrs = { ...prevErrs };
+          delete nextErrs[key];
+        }
+      }
+      return nextErrs ?? prevErrs;
+    });
+    if (!editorConflictRef.current) setEditorSubmitError(null);
+  }, []);
+
+  const handleEditorConflictReload = async () => {
+    if (editorSaving || editorReloadingConflict) return;
+    if (editorState.mode !== 'edit' || !editorState.pool) {
+      setEditorConflict(false);
+      setEditorSubmitError(null);
+      void loadPools();
+      return;
+    }
+    const targetPoolId = editorState.pool.id;
+    const seq = (editorReloadSeqRef.current += 1);
+    setEditorReloadingConflict(true);
+    try {
+      const fresh = await api.getPool(targetPoolId);
+      if (
+        !mountedRef.current ||
+        editorReloadSeqRef.current !== seq ||
+        !editorSessionRef.current.open ||
+        editorSessionRef.current.mode !== 'edit' ||
+        editorSessionRef.current.poolId !== targetPoolId
+      ) {
+        return;
+      }
+      const nextRules =
+        fresh.rules.length > 0
+          ? fresh.rules.map((rule) => quotaRuleViewToDraft(rule, 'pool'))
+          : [createEmptyQuotaRuleDraft('pool')];
+      editorRulesRef.current = nextRules;
+      setEditorState({
+        mode: 'edit',
+        pool: fresh,
+        name: fresh.name,
+        rules: nextRules,
+      });
+      setEditorBaselineSerialized(serializePoolEditorDraft(fresh.name, nextRules));
+      setEditorSubView('form');
+      setEditorFieldErrors({});
+      setEditorSubmitError(null);
+      setEditorConflict(false);
+      applyPoolUpdate(fresh);
+      void loadPools();
+      if (selectedPoolIdRef.current === fresh.id) {
+        void loadDetail(fresh.id);
+      }
+    } catch (err) {
+      if (
+        !mountedRef.current ||
+        editorReloadSeqRef.current !== seq ||
+        !editorSessionRef.current.open ||
+        editorSessionRef.current.mode !== 'edit' ||
+        editorSessionRef.current.poolId !== targetPoolId
+      ) {
+        return;
+      }
+      setEditorSubmitError(formatGovernanceError(err, langRef.current));
+      void loadPools();
+    } finally {
+      if (mountedRef.current && editorReloadSeqRef.current === seq) {
+        setEditorReloadingConflict(false);
+      }
+    }
+  };
   const submitEditor = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (readOnly || editorSaving || editorConflict) return;
-
+    if (readOnly || editorSaving || editorConflict || editorSubView !== 'form') return;
     const mergedErrors: Record<string, string> = {};
     let firstError: string | undefined;
     const recordError = (key: string, message: string) => {
@@ -1409,28 +1589,62 @@ export function SharedQuotaPoolsPanel({
       />
     );
 
-  const editorFooter = (
-    <DrawerActionFooter
-      left={
-        <Button type="button" variant="ghost" size="sm" disabled={editorSaving} onClick={closeEditor}>
-          {g(lang, 'cancel')}
-        </Button>
-      }
-      right={
-        <Button
-          type="submit"
-          form={editorFormId}
-          variant="primary"
-          size="sm"
-          loading={editorSaving}
-          disabled={readOnly || editorConflict}
-          data-testid="pool-editor-save"
-        >
-          {editorState.mode === 'edit' ? g(lang, 'save') : g(lang, 'create')}
-        </Button>
-      }
-    />
-  );
+  const editorFooter =
+    editorSubView === 'confirm_discard' ? (
+      <DrawerActionFooter
+        left={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={editorSaving}
+            data-testid="pool-discard-keep"
+            onClick={() => setEditorSubView('form')}
+          >
+            {g(lang, 'uxDiscardKeepEditing')}
+          </Button>
+        }
+        right={
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            disabled={editorSaving}
+            data-testid="pool-discard-confirm"
+            onClick={closeEditor}
+          >
+            {g(lang, 'uxDiscardConfirm')}
+          </Button>
+        }
+      />
+    ) : (
+      <DrawerActionFooter
+        left={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={editorSaving}
+            onClick={requestCloseEditor}
+          >
+            {g(lang, 'cancel')}
+          </Button>
+        }
+        right={
+          <Button
+            type="submit"
+            form={editorFormId}
+            variant="primary"
+            size="sm"
+            loading={editorSaving}
+            disabled={readOnly || editorConflict}
+            data-testid="pool-editor-save"
+          >
+            {editorState.mode === 'edit' ? g(lang, 'save') : g(lang, 'create')}
+          </Button>
+        }
+      />
+    );
 
   return (
     <div className={styles.workspace} data-testid="shared-quota-pools-panel">
@@ -2262,6 +2476,7 @@ export function SharedQuotaPoolsPanel({
         open={editorOpen}
         width={DRAWER_WIDTH.MD}
         onClose={closeEditor}
+        onBeforeClose={handleEditorBeforeClose}
         closeDisabled={editorSaving}
         bodyRef={editorBodyRef}
         title={
@@ -2285,9 +2500,23 @@ export function SharedQuotaPoolsPanel({
       >
         <DrawerBodyShell testId="pool-editor-drawer">
           <DrawerViewport>
+            {editorSubView === 'confirm_discard' ? (
+              <div className={styles.subViewStack} data-testid="pool-discard-subview">
+                <DrawerSubViewHeader
+                  backLabel={g(lang, 'uxDiscardKeepEditing')}
+                  onBack={() => setEditorSubView('form')}
+                  backDisabled={editorSaving}
+                  title={g(lang, 'uxDiscardEditorTitle')}
+                />
+                <DrawerNotice tone="warning" icon={<IconTriangleAlert size={16} />}>
+                  {g(lang, 'uxDiscardEditorBody')}
+                </DrawerNotice>
+              </div>
+            ) : null}
             <form
               id={editorFormId}
               className={styles.subViewStack}
+              hidden={editorSubView === 'confirm_discard'}
               noValidate
               onSubmit={(event) => void submitEditor(event)}
             >
@@ -2301,21 +2530,15 @@ export function SharedQuotaPoolsPanel({
                       type="button"
                       variant="secondary"
                       size="sm"
-                      onClick={() => {
-                        setEditorConflict(false);
-                        setEditorSubmitError(null);
-                        setEditorOpen(false);
-                        void loadPools();
-                        if (editorState.pool && selectedPoolIdRef.current === editorState.pool.id) {
-                          void loadDetail(editorState.pool.id);
-                        }
-                      }}
+                      loading={editorReloadingConflict}
+                      data-testid="pool-editor-conflict-reload"
+                      onClick={() => void handleEditorConflictReload()}
                     >
                       {g(lang, 'refresh')}
                     </Button>
                   }
                 >
-                  {g(lang, 'errorRevisionConflict')}
+                  {editorSubmitError ?? g(lang, 'errorRevisionConflict')}
                 </DrawerNotice>
               ) : editorSubmitError ? (
                 <DrawerNotice
@@ -2335,7 +2558,7 @@ export function SharedQuotaPoolsPanel({
                     placeholder={g(lang, 'poolNamePlaceholder')}
                     maxLength={MAX_POOL_NAME_LENGTH}
                     value={editorState.name}
-                    disabled={readOnly || editorSaving}
+                    disabled={readOnly || editorSaving || editorReloadingConflict}
                     error={editorFieldErrors.name}
                     data-testid="pool-name-input"
                     onChange={(event) => {
@@ -2348,6 +2571,7 @@ export function SharedQuotaPoolsPanel({
                           return next;
                         });
                       }
+                      if (!editorConflictRef.current) setEditorSubmitError(null);
                     }}
                   />
                   <p className={styles.fieldHint}>{g(lang, 'poolLimitNote')}</p>
@@ -2358,10 +2582,8 @@ export function SharedQuotaPoolsPanel({
                 <QuotaRuleBuilder
                   scope="pool"
                   rules={editorState.rules}
-                  onChange={(nextRules) =>
-                    setEditorState((prev) => ({ ...prev, rules: nextRules }))
-                  }
-                  disabled={readOnly || editorSaving}
+                  onChange={handleEditorRulesChange}
+                  disabled={readOnly || editorSaving || editorReloadingConflict}
                   lang={lang}
                   errors={editorFieldErrors}
                   testIdPrefix="pool-rule"

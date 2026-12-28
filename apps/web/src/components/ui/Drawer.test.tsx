@@ -31,13 +31,42 @@ vi.mock('./Drawer.module.scss', () => ({
   },
 }));
 
+vi.mock('./Select.module.scss', () => ({
+  default: {
+    wrap: 'wrap',
+    wrapOpen: 'wrapOpen',
+    trigger: 'trigger',
+    triggerSm: 'triggerSm',
+    triggerMd: 'triggerMd',
+    triggerDisabled: 'triggerDisabled',
+    triggerFullWidth: 'triggerFullWidth',
+    triggerText: 'triggerText',
+    placeholder: 'placeholder',
+    chevron: 'chevron',
+    chevronOpen: 'chevronOpen',
+    dropdown: 'dropdown',
+    dropdownSm: 'dropdownSm',
+    dropdownMd: 'dropdownMd',
+    option: 'option',
+    optionActive: 'optionActive',
+    optionSelected: 'optionSelected',
+  },
+}));
+
 vi.mock('./icons', () => ({
   IconX: () => null,
+  IconChevronDown: () => null,
 }));
 
 import { Drawer } from './Drawer';
-import { registerOpenModal } from './overlayEscapeStack';
-
+import { Select } from './Select';
+import {
+  hasOpenSelect,
+  isTopmostSelect,
+  registerOpenModal,
+  registerOpenSelect,
+} from './overlayEscapeStack';
+import { useDrawerSubViewEscape } from '@/components/common/WorkspaceDrawer/workspaceDrawerUtils';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const CLOSE_ANIMATION_DURATION = 280;
@@ -62,8 +91,11 @@ const installMinimalDom = () => {
   const bodyStyle = { overflow: '' };
   const htmlStyle = { overflow: '' };
   const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+  const windowListeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
 
   class HTMLElementMock {
+    isConnected = true;
+    hiddenAncestor = false;
     focus = vi.fn();
     hasAttribute() {
       return false;
@@ -77,12 +109,19 @@ const installMinimalDom = () => {
     contains(_node?: unknown): boolean {
       return false;
     }
+    closest(selector: string): unknown {
+      return selector === '[hidden]' && this.hiddenAncestor ? this : null;
+    }
+    getBoundingClientRect() {
+      return { top: 40, left: 40, bottom: 72, right: 240, width: 200, height: 32 };
+    }
   }
 
   const documentMock = {
     body: { style: bodyStyle },
     documentElement: { style: htmlStyle },
     activeElement: null as unknown,
+    getElementById: () => null,
     addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
       const set = listeners.get(type) ?? new Set();
       set.add(listener);
@@ -90,6 +129,16 @@ const installMinimalDom = () => {
     },
     removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
       listeners.get(type)?.delete(listener);
+    },
+    dispatchEvent: (event: Event) => {
+      for (const listener of Array.from(listeners.get(event.type) ?? [])) {
+        if (typeof listener === 'function') {
+          listener(event);
+        } else {
+          listener.handleEvent(event);
+        }
+      }
+      return true;
     },
   };
 
@@ -105,26 +154,57 @@ const installMinimalDom = () => {
     value: documentMock,
   });
 
+  const windowMock = Object.assign(Object.create(globalThis), {
+    innerWidth: 1280,
+    innerHeight: 800,
+    requestAnimationFrame: (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    },
+    cancelAnimationFrame: vi.fn(),
+    addEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
+      const set = windowListeners.get(type) ?? new Set();
+      set.add(listener);
+      windowListeners.set(type, set);
+    },
+    removeEventListener: (type: string, listener: EventListenerOrEventListenerObject) => {
+      windowListeners.get(type)?.delete(listener);
+    },
+  });
   if (installedWindow) {
     Object.defineProperty(globalThis, 'window', {
       configurable: true,
       writable: true,
-      value: globalThis,
+      value: windowMock,
     });
   }
 
   const dispatchKey = (key: string, options: { shiftKey?: boolean } = {}) => {
     let immediateStopped = false;
+    let prevented = false;
     const event = {
       key,
       shiftKey: Boolean(options.shiftKey),
-      defaultPrevented: false,
-      preventDefault: vi.fn(),
+      get defaultPrevented() {
+        return prevented;
+      },
+      preventDefault: vi.fn(() => {
+        prevented = true;
+      }),
+      stopPropagation: vi.fn(),
       stopImmediatePropagation: () => {
         immediateStopped = true;
       },
     } as unknown as KeyboardEvent;
 
+    for (const listener of Array.from(windowListeners.get('keydown') ?? [])) {
+      if (immediateStopped) break;
+      if (typeof listener === 'function') {
+        listener(event);
+      } else {
+        listener.handleEvent(event);
+      }
+    }
     for (const listener of Array.from(listeners.get('keydown') ?? [])) {
       if (immediateStopped) break;
       if (typeof listener === 'function') {
@@ -582,5 +662,183 @@ describe('Drawer overlay close guard', () => {
     const tabEvent = domEnv!.dispatchKey('Tab');
     expect(escapeEvent.preventDefault).not.toHaveBeenCalled();
     expect(tabEvent.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('yields Escape to an open Select dropdown for both Drawer and useDrawerSubViewEscape', async () => {
+    const onClose = vi.fn();
+    const onExitSubView = vi.fn();
+
+    function SubViewHarness() {
+      useDrawerSubViewEscape(true, onExitSubView);
+      return <input aria-label="field" />;
+    }
+
+    await act(async () => {
+      renderer = create(
+        <Drawer open title="Test drawer" onClose={onClose}>
+          <SubViewHarness />
+        </Drawer>
+      );
+      await Promise.resolve();
+    });
+
+    const unregisterSelect = registerOpenSelect();
+    try {
+      let escWhileSelectOpen!: KeyboardEvent;
+      act(() => {
+        escWhileSelectOpen = domEnv!.dispatchKey('Escape');
+      });
+      expect(escWhileSelectOpen.preventDefault).not.toHaveBeenCalled();
+      expect(onExitSubView).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      unregisterSelect();
+    }
+
+    // Once the Select closes, Escape exits the subview first without closing the Drawer.
+    let escAfterSelectClosed!: KeyboardEvent;
+    act(() => {
+      escAfterSelectClosed = domEnv!.dispatchKey('Escape');
+    });
+    expect(onExitSubView).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(escAfterSelectClosed.preventDefault).toHaveBeenCalled();
+  });
+
+  it('dismisses a real Select inside Drawer on Escape, restores trigger focus, and ignores hidden selects', async () => {
+    const onClose = vi.fn();
+    const onExitSubView = vi.fn();
+    const firstTriggerEl = domEnv!.createMockElement();
+    const secondTriggerEl = domEnv!.createMockElement();
+    const selectOptions = [
+      { value: 'a', label: 'Option A' },
+      { value: 'b', label: 'Option B' },
+    ];
+
+    function RealSelectDrawerHarness() {
+      useDrawerSubViewEscape(true, onExitSubView);
+      return (
+        <>
+          <Select
+            value="a"
+            options={selectOptions}
+            onChange={vi.fn()}
+            ariaLabel="Primary select"
+          />
+          <Select
+            value="b"
+            options={selectOptions}
+            onChange={vi.fn()}
+            ariaLabel="Secondary select"
+          />
+        </>
+      );
+    }
+
+    await act(async () => {
+      renderer = create(
+        <Drawer open title="Select drawer" onClose={onClose}>
+          <RealSelectDrawerHarness />
+        </Drawer>,
+        {
+          createNodeMock: (element) => {
+            const props = (element.props ?? {}) as Record<string, unknown>;
+            if (element.type === 'button' && props['aria-label'] === 'Primary select') {
+              return firstTriggerEl;
+            }
+            if (element.type === 'button' && props['aria-label'] === 'Secondary select') {
+              return secondTriggerEl;
+            }
+            return domEnv!.createMockElement();
+          },
+        }
+      );
+      await Promise.resolve();
+    });
+
+    const primaryTrigger = renderer!.root.findByProps({ 'aria-label': 'Primary select' });
+    const secondaryTrigger = renderer!.root.findByProps({ 'aria-label': 'Secondary select' });
+
+    // Opening primary Select shows listbox; peer opening secondary closes primary.
+    act(() => {
+      primaryTrigger.props.onClick();
+    });
+    expect(renderer!.root.findAllByProps({ role: 'listbox' })).toHaveLength(1);
+
+    act(() => {
+      secondaryTrigger.props.onClick();
+    });
+    expect(renderer!.root.findAllByProps({ role: 'listbox' })).toHaveLength(1);
+    expect(primaryTrigger.props['aria-expanded']).toBe(false);
+    expect(secondaryTrigger.props['aria-expanded']).toBe(true);
+
+    // Escape dismisses secondary Select, restores focus to its trigger, and keeps SubView + Drawer open.
+    act(() => {
+      domEnv!.dispatchKey('Escape');
+    });
+    expect(renderer!.root.findAllByProps({ role: 'listbox' })).toHaveLength(0);
+    expect(secondTriggerEl.focus).toHaveBeenCalledTimes(1);
+    expect(onExitSubView).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // A hidden-route Select (e.g. inside a retained [hidden] panel) closes its portal
+    // immediately when hidden via MutationObserver, never leaving a stray listbox or blocking Escape.
+    let mutationCb: MutationCallback | null = null;
+    const prevMO = globalThis.MutationObserver;
+    class MockMutationObserver {
+      constructor(cb: MutationCallback) {
+        mutationCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return [];
+      }
+    }
+    Object.defineProperty(globalThis, 'MutationObserver', {
+      configurable: true,
+      writable: true,
+      value: MockMutationObserver,
+    });
+    try {
+      act(() => {
+        primaryTrigger.props.onClick();
+      });
+      expect(renderer!.root.findAllByProps({ role: 'listbox' })).toHaveLength(1);
+      expect(hasOpenSelect()).toBe(true);
+
+      // Hide retained route programmatically -> observer fires -> portal unmounts & Escape passes through.
+      firstTriggerEl.hiddenAncestor = true;
+      act(() => {
+        mutationCb?.([], {} as MutationObserver);
+      });
+      expect(renderer!.root.findAllByProps({ role: 'listbox' })).toHaveLength(0);
+      expect(hasOpenSelect()).toBe(false);
+      act(() => {
+        domEnv!.dispatchKey('Escape');
+      });
+      expect(onExitSubView).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'MutationObserver', {
+        configurable: true,
+        writable: true,
+        value: prevMO,
+      });
+    }
+    // When two active selects are registered, only the topmost active select owns Escape.
+    firstTriggerEl.hiddenAncestor = false;
+    const regA = registerOpenSelect(() => true);
+    const regB = registerOpenSelect(() => true);
+    const regHidden = registerOpenSelect(() => false);
+    try {
+      expect(isTopmostSelect(regA.token)).toBe(false);
+      expect(isTopmostSelect(regB.token)).toBe(true);
+      expect(isTopmostSelect(regHidden.token)).toBe(false);
+    } finally {
+      regHidden();
+      regB();
+      regA();
+    }
   });
 });

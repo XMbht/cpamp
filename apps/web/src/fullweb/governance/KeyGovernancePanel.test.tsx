@@ -2617,5 +2617,48 @@ describe('KeyGovernancePanel', () => {
       });
       expect(allByTestId(r, 'gov-conflict-prompt')).toHaveLength(0);
     });
+
+    it('surfaces an active hold banner above the fold when pending and promotes holds to hero status when active', async () => {
+      const activeHold = {
+        ruleId: 'r1'.repeat(16),
+        metric: 'token' as const,
+        modelSelector: 'gpt-5',
+        state: 'blocked',
+        coverageStatus: 'complete' as const,
+        limit: 50_000,
+        used: 50_000,
+        windowStartMs: 1000,
+        windowEndMs: 2000,
+        resumesAtMs: 0,
+        softOvershootRisk: false,
+      };
+      const { api } = makeApi({
+        effective: () =>
+          effectivePolicy({
+            enforcementStatus: 'pending',
+            softHolds: [activeHold],
+          }),
+      });
+      let r = await mount(api, embeddedEnabled);
+      expect(text(byTestId(r, 'key-gov-effective-status'))).toBe('Pending gateway refresh');
+      const pendingBanner = byTestId(r, 'key-gov-active-hold-banner');
+      expect(pendingBanner).toBeTruthy();
+      expect(text(pendingBanner)).toContain('Quota hold (pending gateway sync)');
+      expect(text(pendingBanner)).toContain('gpt-5');
+      expect(text(pendingBanner)).not.toContain('are temporarily blocked');
+      await act(async () => r.unmount());
+      renderer = null;
+
+      const activeApi = makeApi({
+        effective: () =>
+          effectivePolicy({
+            enforcementStatus: 'unset',
+            softHolds: [activeHold],
+          }),
+      }).api;
+      r = await mount(activeApi, embeddedEnabled);
+      expect(text(byTestId(r, 'key-gov-effective-status'))).toBe('Active quota hold');
+      expect(allByTestId(r, 'key-gov-active-hold-banner')).toHaveLength(0);
+    });
   });
 });

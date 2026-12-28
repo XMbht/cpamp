@@ -666,7 +666,8 @@ const en = {
   uxKeyActionResume: 'Resume access',
   uxKeyOpenPool: 'View pool',
   uxKeyOpenPolicies: 'Manage policies',
-  uxKeyNoActiveLimits: 'No quota or access limits apply to this key.',
+  uxKeyNoActiveLimits:
+    'No key-specific quota or access limits are configured. Global limits still apply.',
 
   uxDecisionOutcomeAllowed: 'Allowed',
   uxDecisionOutcomeNotify: 'Threshold noted',
@@ -750,6 +751,40 @@ const en = {
   // Accessibility labels
   uxAddModelAction: 'Add model',
   uxQuotaProgressLabel: 'Quota usage for {metric}',
+
+  // Non-blocking status revalidation stale notice
+  uxStatusRefreshStale: 'Status refresh failed',
+  uxStatusRefreshStaleToast:
+    'Could not refresh governance status ({detail}). Showing the last loaded view.',
+
+  // Unsaved editor drawer close / template switch confirmation
+  uxDiscardEditorTitle: 'Discard unsaved changes?',
+  uxDiscardEditorBody: 'You have unsaved edits in this form. Closing now will discard them.',
+  uxDiscardPresetBody: 'Switching to another template will replace your current unsaved edits.',
+  uxDiscardKeepEditing: 'Keep editing',
+  uxDiscardConfirm: 'Discard changes',
+  uxDiscardPresetConfirm: 'Replace with template',
+
+  // First-screen active hold & unbound-with-pools status details
+  uxKeyEffectiveHoldActive: 'Active quota hold',
+  uxKeyEffectiveHoldDirect: 'Requests matching {scope} are temporarily blocked.',
+  uxKeyEffectiveHoldDirectUntil: 'Requests matching {scope} are temporarily blocked until {time}.',
+  uxKeyEffectiveHoldPool: 'Shared pool "{pool}" is temporarily blocking matching requests.',
+  uxKeyEffectiveHoldPoolUntil:
+    'Shared pool "{pool}" is temporarily blocking matching requests until {time}.',
+  uxKeyEffectiveHoldMultiple: '{count} active quota holds are currently blocking matching requests.',
+  uxKeyEffectiveHoldPendingTitle: 'Quota hold (pending gateway sync)',
+  uxKeyEffectiveHoldPendingDirect:
+    'A quota hold for {scope} is recorded and will apply once gateway sync completes.',
+  uxKeyEffectiveHoldPendingPool:
+    'Shared pool "{pool}" has a recorded quota hold that will apply once gateway sync completes.',
+  uxKeyEffectiveHoldPendingMultiple:
+    '{count} quota holds are recorded and will apply once gateway sync completes.',
+  uxKeyEffectiveHoldAllModels: 'this key',
+  uxKeyEffectiveUnboundWithPoolsDetail:
+    'No policy bound; global limits and active shared pools ({count}) apply.',
+  uxKeyEffectiveUnboundWithPoolsPendingDetail:
+    'No policy bound; global limits and active shared pools ({count}) will apply after gateway sync.',
 };
 
 const zh: typeof en = {
@@ -1374,7 +1409,7 @@ const zh: typeof en = {
   uxKeyActionResume: '恢复访问',
   uxKeyOpenPool: '查看共享配额池',
   uxKeyOpenPolicies: '管理策略',
-  uxKeyNoActiveLimits: '此密钥未应用任何配额或访问限制。',
+  uxKeyNoActiveLimits: '该密钥未配置专属配额或访问限制，当前仍适用全局限制。',
 
   uxDecisionOutcomeAllowed: '允许',
   uxDecisionOutcomeNotify: '已记录阈值',
@@ -1456,6 +1491,38 @@ const zh: typeof en = {
   // Accessibility labels
   uxAddModelAction: '添加模型',
   uxQuotaProgressLabel: '{metric}配额用量',
+
+  // Non-blocking status revalidation stale notice
+  uxStatusRefreshStale: '状态刷新失败',
+  uxStatusRefreshStaleToast: '无法刷新治理状态（{detail}），当前保留上次加载的视图。',
+
+  // Unsaved editor drawer close / template switch confirmation
+  uxDiscardEditorTitle: '放弃未保存的修改？',
+  uxDiscardEditorBody: '当前表单有尚未保存的修改，立即关闭将丢失这些内容。',
+  uxDiscardPresetBody: '切换到其他模板将覆盖当前尚未保存的修改。',
+  uxDiscardKeepEditing: '继续编辑',
+  uxDiscardConfirm: '放弃修改',
+  uxDiscardPresetConfirm: '替换为该模板',
+
+  // First-screen active hold & unbound-with-pools status details
+  uxKeyEffectiveHoldActive: '触发配额拦截',
+  uxKeyEffectiveHoldDirect: '命中 {scope} 的请求当前正被临时拦截。',
+  uxKeyEffectiveHoldDirectUntil: '命中 {scope} 的请求在 {time} 前暂被拦截。',
+  uxKeyEffectiveHoldPool: '共享配额池“{pool}”当前正临时拦截匹配请求。',
+  uxKeyEffectiveHoldPoolUntil: '共享配额池“{pool}”在 {time} 前暂拦匹配请求。',
+  uxKeyEffectiveHoldMultiple: '当前有 {count} 条活跃配额拦截正在生效。',
+  uxKeyEffectiveHoldPendingTitle: '配额拦截（待网关同步）',
+  uxKeyEffectiveHoldPendingDirect:
+    '当前快照已记录针对 {scope} 的配额拦截，将在网关同步完成后生效。',
+  uxKeyEffectiveHoldPendingPool:
+    '共享配额池“{pool}”已记录配额拦截，将在网关同步完成后生效。',
+  uxKeyEffectiveHoldPendingMultiple:
+    '当前快照已记录 {count} 条配额拦截，将在网关同步完成后生效。',
+  uxKeyEffectiveHoldAllModels: '该密钥',
+  uxKeyEffectiveUnboundWithPoolsDetail:
+    '未绑定策略，目前适用全局限制及 {count} 个生效中的共享配额池。',
+  uxKeyEffectiveUnboundWithPoolsPendingDetail:
+    '未绑定策略；全局限制及 {count} 个共享配额池将在网关同步完成后生效。',
 };
 
 const tw: typeof en = {
@@ -2081,7 +2148,7 @@ const tw: typeof en = {
   uxKeyActionResume: '恢復存取',
   uxKeyOpenPool: '查看共用配額池',
   uxKeyOpenPolicies: '管理策略',
-  uxKeyNoActiveLimits: '此金鑰未套用任何配額或存取限制。',
+  uxKeyNoActiveLimits: '此金鑰未設定專屬配額或存取限制，目前仍適用全域限制。',
 
   uxDecisionOutcomeAllowed: '允許',
   uxDecisionOutcomeNotify: '已記錄門檻',
@@ -2163,6 +2230,38 @@ const tw: typeof en = {
   // Accessibility labels
   uxAddModelAction: '新增模型',
   uxQuotaProgressLabel: '{metric}配額用量',
+
+  // Non-blocking status revalidation stale notice
+  uxStatusRefreshStale: '狀態重新整理失敗',
+  uxStatusRefreshStaleToast: '無法重新整理治理狀態（{detail}），目前保留上次載入的檢視。',
+
+  // Unsaved editor drawer close / template switch confirmation
+  uxDiscardEditorTitle: '捨棄未儲存的變更？',
+  uxDiscardEditorBody: '目前表單有尚未儲存的變更，立即關閉將遺失這些內容。',
+  uxDiscardPresetBody: '切換到其他範本將覆蓋目前尚未儲存的變更。',
+  uxDiscardKeepEditing: '繼續編輯',
+  uxDiscardConfirm: '捨棄變更',
+  uxDiscardPresetConfirm: '取代為此範本',
+
+  // First-screen active hold & unbound-with-pools status details
+  uxKeyEffectiveHoldActive: '觸發配額攔截',
+  uxKeyEffectiveHoldDirect: '符合 {scope} 的請求目前正被暫時攔截。',
+  uxKeyEffectiveHoldDirectUntil: '符合 {scope} 的請求在 {time} 前暫時被攔截。',
+  uxKeyEffectiveHoldPool: '共用配額池「{pool}」目前正暫時攔截符合的請求。',
+  uxKeyEffectiveHoldPoolUntil: '共用配額池「{pool}」在 {time} 前暫時攔截符合的請求。',
+  uxKeyEffectiveHoldMultiple: '目前有 {count} 條活躍配額攔截正在生效。',
+  uxKeyEffectiveHoldPendingTitle: '配額攔截（待閘道同步）',
+  uxKeyEffectiveHoldPendingDirect:
+    '目前快照已記錄針對 {scope} 的配額攔截，將在閘道同步完成後生效。',
+  uxKeyEffectiveHoldPendingPool:
+    '共用配額池「{pool}」已記錄配額攔截，將在閘道同步完成後生效。',
+  uxKeyEffectiveHoldPendingMultiple:
+    '目前快照已記錄 {count} 條配額攔截，將在閘道同步完成後生效。',
+  uxKeyEffectiveHoldAllModels: '此金鑰',
+  uxKeyEffectiveUnboundWithPoolsDetail:
+    '尚未綁定策略，目前適用全域限制及 {count} 個生效中的共用配額池。',
+  uxKeyEffectiveUnboundWithPoolsPendingDetail:
+    '尚未綁定策略；全域限制及 {count} 個共用配額池將在閘道同步完成後生效。',
 };
 
 const ru: typeof en = {
@@ -2810,7 +2909,8 @@ const ru: typeof en = {
   uxKeyActionResume: 'Возобновить доступ',
   uxKeyOpenPool: 'Открыть пул',
   uxKeyOpenPolicies: 'Управление политиками',
-  uxKeyNoActiveLimits: 'К этому ключу не применяются ограничения квот или доступа.',
+  uxKeyNoActiveLimits:
+    'Для этого ключа не настроены индивидуальные квоты или ограничения доступа; глобальные лимиты продолжают действовать.',
 
   uxDecisionOutcomeAllowed: 'Разрешено',
   uxDecisionOutcomeNotify: 'Порог зафиксирован',
@@ -2894,6 +2994,41 @@ const ru: typeof en = {
   // Accessibility labels
   uxAddModelAction: 'Добавить модель',
   uxQuotaProgressLabel: 'Использование квоты: {metric}',
+
+  // Non-blocking status revalidation stale notice
+  uxStatusRefreshStale: 'Ошибка обновления статуса',
+  uxStatusRefreshStaleToast:
+    'Не удалось обновить статус управления ({detail}). Показаны последние загруженные данные.',
+
+  // Unsaved editor drawer close / template switch confirmation
+  uxDiscardEditorTitle: 'Сбросить несохранённые изменения?',
+  uxDiscardEditorBody: 'В форме есть несохранённые изменения. Закрытие сбросит их.',
+  uxDiscardPresetBody:
+    'Переключение на другой шаблон заменит текущие несохранённые изменения.',
+  uxDiscardKeepEditing: 'Продолжить редактирование',
+  uxDiscardConfirm: 'Сбросить изменения',
+  uxDiscardPresetConfirm: 'Заменить шаблоном',
+
+  // First-screen active hold & unbound-with-pools status details
+  uxKeyEffectiveHoldActive: 'Активна блокировка по квоте',
+  uxKeyEffectiveHoldDirect: 'Запросы для {scope} временно заблокированы.',
+  uxKeyEffectiveHoldDirectUntil: 'Запросы для {scope} временно заблокированы до {time}.',
+  uxKeyEffectiveHoldPool: 'Общий пул «{pool}» временно блокирует соответствующие запросы.',
+  uxKeyEffectiveHoldPoolUntil:
+    'Общий пул «{pool}» временно блокирует соответствующие запросы до {time}.',
+  uxKeyEffectiveHoldMultiple: 'Сейчас действуют {count} активные блокировки по квоте.',
+  uxKeyEffectiveHoldPendingTitle: 'Блокировка по квоте (ожидает синхронизации)',
+  uxKeyEffectiveHoldPendingDirect:
+    'Записана блокировка по квоте для {scope}; она начнёт действовать после синхронизации шлюза.',
+  uxKeyEffectiveHoldPendingPool:
+    'В общем пуле «{pool}» записана блокировка по квоте; она начнёт действовать после синхронизации шлюза.',
+  uxKeyEffectiveHoldPendingMultiple:
+    'Записаны блокировки по квоте ({count}); они начнут действовать после синхронизации шлюза.',
+  uxKeyEffectiveHoldAllModels: 'этого ключа',
+  uxKeyEffectiveUnboundWithPoolsDetail:
+    'Политика не привязана — действуют глобальные лимиты и активные общие пулы ({count}).',
+  uxKeyEffectiveUnboundWithPoolsPendingDetail:
+    'Политика не привязана — глобальные лимиты и активные общие пулы ({count}) вступят в силу после синхронизации шлюза.',
 };
 
 function dictionary(languageOverride?: string): typeof en {

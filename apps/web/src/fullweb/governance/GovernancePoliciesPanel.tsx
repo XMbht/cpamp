@@ -757,7 +757,7 @@ export function GovernancePoliciesPanel({
           tableTestId: 'policy-view-table',
           cardsTestId: 'policy-view-cards',
         }}
-        loading={loading && (policies === null || policies.length === 0)}
+        loading={loading && policies === null}
         loadingFallback={
           <div className={styles.loadingState} data-testid="policy-loading">
             <LoadingSpinner size={20} />

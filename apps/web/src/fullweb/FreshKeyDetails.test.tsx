@@ -3794,4 +3794,628 @@ describe('Canonical key detail and rename', () => {
       await act(async () => renderer.unmount());
     }
   });
+
+  it('keeps KeyGovernancePanel mounted across reloadToken refreshes and switches governance API on client swap', async () => {
+    let failKeyReload = false;
+    const makeFetch = (tag: string) =>
+      vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith(`/api-keys/${key.id}`)) {
+          if (failKeyReload) {
+            throw new Error('transient network error');
+          }
+          return Response.json(key);
+        }
+        if (url.includes('/usage')) {
+          return Response.json({
+            keyId: key.id,
+            fromMs: 1,
+            toMs: 2,
+            bucketMs: 1,
+            coverage: {
+              state: 'unknown',
+              reason: 'usage_read_failed',
+              collectingSinceMs: 0,
+              lastProcessedEventId: 0,
+              targetEventId: 0,
+            },
+            totals: null,
+            series: [],
+          });
+        }
+        if (url.endsWith(`/api-keys/${key.id}/effective-policy`)) {
+          return Response.json({
+            apiKeyId: key.id,
+            keyName: key.name,
+            lifecycle: 'active',
+            paused: false,
+            governanceRevision: 1,
+            restoreEpoch: 1,
+            evaluatedAtMs: 1_700_000_000_000,
+            enforcementStatus: 'unset',
+            usageWatermark: {
+              state: 'current',
+              evaluatedAtMs: 1_700_000_000_000,
+              lastProcessedEventId: 10,
+              maxEventId: 10,
+              maxFreshnessLagMs: 60_000,
+            },
+            quotaRules: [],
+            softHolds: [],
+            sharedPools: [],
+            recentDecisions: [],
+            policy: {
+              id: 'p'.repeat(32),
+              name: `Policy-${tag}`,
+              state: 'active',
+              revision: 1,
+              enforcement: 'soft',
+              action: 'reject',
+            },
+            binding: {
+              apiKeyId: key.id,
+              policyId: 'p'.repeat(32),
+              enabled: true,
+              revision: 1,
+              createdAtMs: 1_000,
+              updatedAtMs: 2_000,
+            },
+          });
+        }
+        if (url.endsWith('/cpamp/governance/policies')) {
+          return Response.json({
+            policies: [
+              {
+                id: 'p'.repeat(32),
+                name: `Policy-${tag}`,
+                state: 'active',
+                revision: 1,
+                boundKeyCount: 1,
+                rules: [],
+                createdAtMs: 1_000,
+                updatedAtMs: 2_000,
+              },
+            ],
+          });
+        }
+        return Response.json({});
+      });
+    const fetchA = makeFetch('A');
+    const fetchB = makeFetch('B');
+    const clientA = createPublicApiClient(() => context, fetchA);
+    const clientB = createPublicApiClient(() => context, fetchB);
+    const capability = {
+      kind: 'embedded_enabled' as const,
+      status: {
+        supported: true,
+        enforcementEnabled: true,
+        mode: 'new_managed',
+        reason: '',
+        revision: 1,
+        restoreEpoch: 1,
+        evaluatedAtMs: 1_000,
+        usageWatermark: { state: 'current' as const, evaluatedAtMs: 1_000 },
+      },
+    };
+
+    const renderDrawer = (client: ReturnType<typeof createPublicApiClient>, reloadToken: number) => (
+      <FreshKeyDetails
+        id={key.id}
+        open={true}
+        visible={true}
+        initialTab="governance"
+        governanceCapability={capability}
+        client={client}
+        gatewayPending={false}
+        reloadToken={reloadToken}
+        credential="admin-memory"
+        onUnauthorized={unauthorized}
+        onPending={pending}
+        onSaved={saved}
+        onClose={close}
+      />
+    );
+
+    await act(async () => {
+      renderer = create(renderDrawer(clientA, 0));
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(renderer.root.findAllByProps({ 'data-testid': 'key-governance-panel' })).toHaveLength(1);
+    expect(view()).toContain('Policy-A');
+
+    // Open the Change policy subview to establish an in-progress governance form draft.
+    await act(async () => {
+      renderer.root.findByProps({ 'data-testid': 'key-gov-bind-btn' }).props.onClick();
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(renderer.root.findAllByProps({ 'data-testid': 'key-gov-bind-subview' })).toHaveLength(1);
+
+    // Same-key reloadToken refresh (even when key detail read transiently fails) must keep
+    // KeyGovernancePanel mounted and preserve the open bind subview.
+    failKeyReload = true;
+    await act(async () => {
+      renderer.update(renderDrawer(clientA, 1));
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(renderer.root.findAllByProps({ 'data-testid': 'key-governance-panel' })).toHaveLength(1);
+    expect(renderer.root.findAllByProps({ 'data-testid': 'key-gov-bind-subview' })).toHaveLength(1);
+
+    // Swapping client with the same credential must update governanceApi to use clientB.
+    failKeyReload = false;
+    await act(async () => {
+      renderer.update(renderDrawer(clientB, 1));
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(
+      fetchB.mock.calls.some(
+        ([url]) => String(url).includes('/effective-policy') || String(url).includes('/cpamp/governance/')
+      )
+    ).toBe(true);
+  });
+
+  it('discards deferred record and 401 from an old client on client-only swap and preserves in-flight copy/usage cleanup across reloadToken', async () => {
+    const activeKey = {
+      ...key,
+      name: 'ClientA-Key',
+      runtimeState: 'effective_observed' as const,
+      origin: 'workspace' as const,
+      maskedPreview: '…1234',
+    };
+    const clientBKey = {
+      ...activeKey,
+      name: 'ClientB-Key',
+    };
+
+    // Part 1: client-only swap discards deferred success & deferred 401 from clientA.
+    let resolveOldKey!: (res: Response) => void;
+    let resolveOldUsage401!: (res: Response) => void;
+    const fetchA = vi.fn<typeof fetch>().mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith(`/api-keys/${activeKey.id}`)) {
+        return new Promise<Response>((resolve) => {
+          resolveOldKey = resolve;
+        });
+      }
+      if (url.includes('/usage')) {
+        return new Promise<Response>((resolve) => {
+          resolveOldUsage401 = resolve;
+        });
+      }
+      return Promise.resolve(Response.json({}));
+    });
+    const fetchB = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith(`/api-keys/${activeKey.id}`)) {
+        return Response.json(clientBKey);
+      }
+      if (url.includes('/usage')) {
+        return Response.json({
+          keyId: activeKey.id,
+          fromMs: 1,
+          toMs: 2,
+          bucketMs: 1,
+          coverage: {
+            state: 'complete',
+            reason: 'observed',
+            collectingSinceMs: 1,
+            lastProcessedEventId: 1,
+            targetEventId: 1,
+          },
+          totals: {
+            calls: 0,
+            success: 0,
+            failure: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            lastUsedAtMs: null,
+          },
+          series: [],
+        });
+      }
+      return Response.json({});
+    });
+
+    const clientA = createPublicApiClient(() => context, fetchA);
+    const clientB = createPublicApiClient(() => context, fetchB);
+    const savedSpy = vi.fn();
+    const unauthorizedSpy = vi.fn();
+    const renderWithClient = (client: ReturnType<typeof createPublicApiClient>, reloadToken = 0) => (
+      <FreshKeyDetails
+        id={activeKey.id}
+        open={true}
+        visible={true}
+        client={client}
+        gatewayPending={false}
+        reloadToken={reloadToken}
+        credential="admin-memory"
+        onUnauthorized={unauthorizedSpy}
+        onPending={pending}
+        onSaved={savedSpy}
+        onClose={close}
+      />
+    );
+
+    await act(async () => {
+      renderer = create(renderWithClient(clientA, 0));
+    });
+    await act(async () => {
+      renderer.update(renderWithClient(clientB, 0));
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(view()).toContain('ClientB-Key');
+    const savedCountAfterB = savedSpy.mock.calls.length;
+
+    // Late clientA responses must neither overwrite ClientB-Key nor trigger onUnauthorized.
+    await act(async () => {
+      resolveOldKey(Response.json(activeKey));
+      resolveOldUsage401(new Response('{}', { status: 401 }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(view()).not.toContain('ClientA-Key');
+    expect(savedSpy.mock.calls.length).toBe(savedCountAfterB);
+    expect(unauthorizedSpy).not.toHaveBeenCalled();
+
+    await act(async () => renderer.unmount());
+
+    // Part 2: same-session reloadToken during overlapping copy & usage does NOT strand locks.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    let resolveSecret!: (res: Response) => void;
+    let resolveUsage1!: (res: Response) => void;
+    let secretCalls = 0;
+    let usageCalls = 0;
+    const usagePayload = {
+      keyId: activeKey.id,
+      fromMs: 1,
+      toMs: 2,
+      bucketMs: 1,
+      coverage: {
+        state: 'complete',
+        reason: 'observed',
+        collectingSinceMs: 1,
+        lastProcessedEventId: 1,
+        targetEventId: 1,
+      },
+      totals: null,
+      series: [],
+    };
+    const fetchCopy = vi.fn<typeof fetch>().mockImplementation((input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith(`/api-keys/${activeKey.id}`)) {
+        return Promise.resolve(Response.json(activeKey));
+      }
+      if (method === 'GET' && url.includes('/usage')) {
+        usageCalls += 1;
+        if (usageCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveUsage1 = resolve;
+          });
+        }
+        return Promise.resolve(Response.json(usagePayload));
+      }
+      if (method === 'POST' && url.endsWith(`/api-keys/${activeKey.id}/secret`)) {
+        secretCalls += 1;
+        if (secretCalls === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveSecret = resolve;
+          });
+        }
+        return Promise.resolve(Response.json({ secret: 'custom-workspace-key-1234' }));
+      }
+      return Promise.resolve(Response.json({}));
+    });
+    const copyClient = createPublicApiClient(() => context, fetchCopy);
+
+    await act(async () => {
+      renderer = create(renderWithClient(copyClient, 0));
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+
+    // Start a secret copy (stays pending while reloadToken increments).
+    let firstCopyPromise!: Promise<void>;
+    await act(async () => {
+      firstCopyPromise = renderer.root
+        .findByProps({ 'data-testid': 'copy-saved-client-secret' })
+        .props.onClick() as Promise<void>;
+    });
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'copy-saved-client-secret' }).props.disabled
+    ).toBe(true);
+
+    // Bump reloadToken on the same (id, credential, client, open) while copy & usage are in flight.
+    await act(async () => {
+      renderer.update(renderWithClient(copyClient, 1));
+    });
+    // Resolve deferred usage & copy -> both finally blocks must clean up without stranding locks!
+    await act(async () => {
+      resolveUsage1(Response.json(usagePayload));
+      resolveSecret(Response.json({ secret: 'custom-workspace-key-1234' }));
+      await firstCopyPromise;
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(
+      renderer.root.findByProps({ 'data-testid': 'copy-saved-client-secret' }).props.disabled
+    ).toBe(false);
+
+    // A second copy succeeds cleanly (proving copyingRef was not stranded).
+    await act(async () => {
+      await renderer.root.findByProps({ 'data-testid': 'copy-saved-client-secret' }).props.onClick();
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    await act(async () => renderer.unmount());
+
+    // Part 3: same-session reloadToken during overlapping retryApply does NOT strand applyPending.
+    const unappliedKey = { ...activeKey, runtimeState: 'not_applied' as const };
+    const appliedKey = { ...activeKey, runtimeState: 'effective_observed' as const };
+    let resolveApply!: (res: Response) => void;
+    const fetchApply = vi.fn<typeof fetch>().mockImplementation((input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'GET' && url.endsWith(`/api-keys/${unappliedKey.id}`)) {
+        return Promise.resolve(Response.json(unappliedKey));
+      }
+      if (method === 'GET' && url.includes('/usage')) {
+        return Promise.resolve(Response.json(usagePayload));
+      }
+      if (method === 'POST' && url.endsWith('/api-keys')) {
+        return new Promise<Response>((resolve) => {
+          resolveApply = resolve;
+        });
+      }
+      return Promise.resolve(Response.json({}));
+    });
+    const applyClient = createPublicApiClient(() => context, fetchApply);
+
+    await act(async () => {
+      renderer = create(renderWithClient(applyClient, 0));
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+
+    let applyPromise!: Promise<void>;
+    await act(async () => {
+      applyPromise = renderer.root
+        .findByProps({ 'data-testid': 'detail-retry-apply' })
+        .props.onClick() as Promise<void>;
+    });
+    expect(button(t('keysCloseDetails')).props.disabled).toBe(true);
+
+    // Bump reloadToken on the same session while retryApply is in flight.
+    await act(async () => {
+      renderer.update(renderWithClient(applyClient, 1));
+    });
+    await act(async () => {
+      resolveApply(Response.json({ key: appliedKey }));
+      await applyPromise;
+    });
+    expect(button(t('keysCloseDetails')).props.disabled).toBe(false);
+  });
+
+  it('retains a deferred reloadToken refresh across repeated hide/return cycles until fresh reads commit', async () => {
+    let keyVersion = 1;
+    let detailReads = 0;
+    let usageReads = 0;
+    let resolveSlowDetail!: (res: Response) => void;
+    let resolveSlowUsage!: (res: Response) => void;
+    const makeUsageRes = (calls: number) =>
+      Response.json({
+        keyId: key.id,
+        fromMs: 1,
+        toMs: 2,
+        bucketMs: 1,
+        coverage: {
+          state: 'complete',
+          reason: 'observed',
+          collectingSinceMs: 1,
+          lastProcessedEventId: 1,
+          targetEventId: 1,
+        },
+        totals: {
+          calls,
+          success: calls,
+          failure: 0,
+          inputTokens: 10,
+          outputTokens: 10,
+          totalTokens: 20,
+          lastUsedAtMs: 1000,
+        },
+        series: [],
+      });
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith(`/api-keys/${key.id}`)) {
+        detailReads += 1;
+        // 2nd read (first return after rebind) is intentionally slow and interrupted by a second hide.
+        if (detailReads === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveSlowDetail = resolve;
+          });
+        }
+        return Promise.resolve(
+          Response.json({
+            ...key,
+            name: keyVersion === 1 ? 'Loaded-v1' : 'Rebound-v2',
+          })
+        );
+      }
+      if (url.includes('/usage')) {
+        usageReads += 1;
+        if (usageReads === 2) {
+          return new Promise<Response>((resolve) => {
+            resolveSlowUsage = resolve;
+          });
+        }
+        return Promise.resolve(makeUsageRes(keyVersion === 1 ? 1 : 9));
+      }
+      if (url.endsWith(`/api-keys/${key.id}/effective-policy`)) {
+        return Promise.resolve(
+          Response.json({
+            apiKeyId: key.id,
+            keyName: keyVersion === 1 ? 'Loaded-v1' : 'Rebound-v2',
+            lifecycle: 'active',
+            paused: false,
+            governanceRevision: keyVersion,
+            restoreEpoch: 1,
+            evaluatedAtMs: 1_700_000_000_000,
+            enforcementStatus: 'unset',
+            usageWatermark: {
+              state: 'current',
+              evaluatedAtMs: 1_700_000_000_000,
+              lastProcessedEventId: 10,
+              maxEventId: 10,
+              maxFreshnessLagMs: 60_000,
+            },
+            quotaRules: [],
+            softHolds: [],
+            sharedPools: [],
+            recentDecisions: [],
+          })
+        );
+      }
+      return Promise.resolve(Response.json({}));
+    });
+
+    const stableClient = createPublicApiClient(() => context, fetchMock);
+    const capability = {
+      kind: 'embedded_enabled' as const,
+      status: {
+        supported: true,
+        enforcementEnabled: true,
+        mode: 'new_managed',
+        reason: '',
+        revision: 1,
+        restoreEpoch: 1,
+        evaluatedAtMs: 1_000,
+        usageWatermark: { state: 'current' as const, evaluatedAtMs: 1_000 },
+      },
+    };
+    const renderAt = (visible: boolean, reloadToken: number) => (
+      <FreshKeyDetails
+        id={key.id}
+        open={true}
+        visible={visible}
+        initialTab="governance"
+        governanceCapability={capability}
+        client={stableClient}
+        gatewayPending={false}
+        reloadToken={reloadToken}
+        credential="admin-memory"
+        onUnauthorized={unauthorized}
+        onPending={pending}
+        onSaved={saved}
+        onClose={close}
+      />
+    );
+
+    // 1. Loaded while visible
+    await act(async () => {
+      renderer = create(renderAt(true, 0));
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(view()).toContain('Loaded-v1');
+    expect(renderer.root.findAllByProps({ 'data-testid': 'key-governance-panel' })).toHaveLength(1);
+    expect(detailReads).toBe(1);
+    expect(usageReads).toBe(1);
+
+    // 2. First hide + rebind advances reloadToken while hidden -> no fetches while hidden
+    await act(async () => {
+      renderer.update(renderAt(false, 0));
+    });
+    keyVersion = 2;
+    await act(async () => {
+      renderer.update(renderAt(false, 1));
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(detailReads).toBe(1);
+    expect(usageReads).toBe(1);
+
+    // 3. First return starts slow detail & usage reads, then operator hides AGAIN before they settle.
+    await act(async () => {
+      renderer.update(renderAt(true, 1));
+    });
+    expect(detailReads).toBe(2);
+    expect(usageReads).toBe(2);
+    await act(async () => {
+      renderer.update(renderAt(false, 1));
+    });
+    // Resolve interrupted slow responses while hidden -> must be discarded and must NOT clear pending reload flags.
+    await act(async () => {
+      resolveSlowDetail(Response.json({ ...key, name: 'Interrupted-slow' }));
+      resolveSlowUsage(makeUsageRes(4));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(saved).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Interrupted-slow' })
+    );
+
+    // 4. Second return -> pending reload flags are still armed, so fresh reads dispatch & commit Rebound-v2
+    // while KeyGovernancePanel remains mounted on the governance tab.
+    await act(async () => {
+      renderer.update(renderAt(true, 1));
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(detailReads).toBe(3);
+    expect(usageReads).toBe(3);
+    expect(view()).toContain('Rebound-v2');
+    expect(renderer.root.findAllByProps({ 'data-testid': 'key-governance-panel' })).toHaveLength(1);
+
+    // 5. Once fresh reads committed, a subsequent hide/return cycle does NOT trigger redundant refetches.
+    await act(async () => {
+      renderer.update(renderAt(false, 1));
+    });
+    await act(async () => {
+      renderer.update(renderAt(true, 1));
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(detailReads).toBe(3);
+    expect(usageReads).toBe(3);
+  });
 });

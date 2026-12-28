@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { IconChevronDown } from './icons';
+import { isTopmostSelect, registerOpenSelect } from './overlayEscapeStack';
 import styles from './Select.module.scss';
 
 export interface SelectOption {
@@ -106,6 +107,7 @@ export function Select({
   const [open, setOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const [dropdownStyle, setDropdownStyle] = useState<CSSProperties | null>(null);
@@ -143,6 +145,73 @@ export function Select({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [disabled, open]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const isTriggerActive = () => {
+      const el = triggerRef.current;
+      if (!el) return true;
+      if (el.isConnected === false) return false;
+      if (typeof el.closest === 'function' && el.closest('[hidden]')) return false;
+      return true;
+    };
+    if (!isTriggerActive()) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) setOpen(false);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const unregisterSelect = registerOpenSelect(isTriggerActive);
+    let ancestorObserver: MutationObserver | null = null;
+    if (typeof MutationObserver === 'function' && triggerRef.current) {
+      ancestorObserver = new MutationObserver(() => {
+        if (!isTriggerActive()) {
+          setOpen(false);
+        }
+      });
+      let cursor: HTMLElement | null = triggerRef.current;
+      while (cursor) {
+        try {
+          ancestorObserver.observe(cursor, { attributes: true, attributeFilter: ['hidden'] });
+        } catch {
+          // Unit-test mock elements are not native DOM Nodes; ignore observe failures.
+          break;
+        }
+        cursor = cursor.parentElement ?? null;
+      }
+    }
+    const cleanupObserver = () => {
+      ancestorObserver?.disconnect();
+    };
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return () => {
+        cleanupObserver();
+        unregisterSelect();
+      };
+    }
+    const handleWindowEscape = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        !isTopmostSelect(unregisterSelect.token)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    window.addEventListener('keydown', handleWindowEscape, true);
+    return () => {
+      window.removeEventListener('keydown', handleWindowEscape, true);
+      cleanupObserver();
+      unregisterSelect();
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -357,6 +426,7 @@ export function Select({
         ref={wrapRef}
       >
         <button
+          ref={triggerRef}
           id={selectId}
           type="button"
           className={[

@@ -815,6 +815,71 @@ export function localizeDecisionReason(reasonCode: string, lang: string): string
   }
 }
 
+export interface ActiveKeyHoldSummary {
+  count: number;
+  detail: string;
+}
+
+export function summarizeActiveKeyHolds(
+  effective: EffectivePolicyView | null,
+  lang: string
+): ActiveKeyHoldSummary | null {
+  if (!effective) return null;
+  const directPolicyActive = Boolean(
+    effective.binding?.enabled && effective.policy?.state === 'active'
+  );
+  const directHolds = directPolicyActive ? (effective.softHolds ?? []) : [];
+  const activePoolHolds = (effective.sharedPools ?? [])
+    .filter((pool) => pool.state === 'active')
+    .flatMap((pool) => (pool.softHolds ?? []).map((hold) => ({ poolName: pool.name, hold })));
+  const count = directHolds.length + activePoolHolds.length;
+  if (count === 0) return null;
+  const pending = effective.enforcementStatus === 'pending';
+  if (count > 1) {
+    return {
+      count,
+      detail: g(
+        lang,
+        pending ? 'uxKeyEffectiveHoldPendingMultiple' : 'uxKeyEffectiveHoldMultiple',
+        { count }
+      ),
+    };
+  }
+  if (activePoolHolds.length === 1) {
+    const { poolName, hold } = activePoolHolds[0];
+    if (pending) {
+      return {
+        count: 1,
+        detail: g(lang, 'uxKeyEffectiveHoldPendingPool', { pool: poolName }),
+      };
+    }
+    const detail =
+      hold.resumesAtMs > 0
+        ? g(lang, 'uxKeyEffectiveHoldPoolUntil', {
+            pool: poolName,
+            time: formatTimestampCompact(hold.resumesAtMs, lang),
+          })
+        : g(lang, 'uxKeyEffectiveHoldPool', { pool: poolName });
+    return { count: 1, detail };
+  }
+  const hold = directHolds[0];
+  const scope = hold.modelSelector?.trim() || g(lang, 'uxKeyEffectiveHoldAllModels');
+  if (pending) {
+    return {
+      count: 1,
+      detail: g(lang, 'uxKeyEffectiveHoldPendingDirect', { scope }),
+    };
+  }
+  const detail =
+    hold.resumesAtMs > 0
+      ? g(lang, 'uxKeyEffectiveHoldDirectUntil', {
+          scope,
+          time: formatTimestampCompact(hold.resumesAtMs, lang),
+        })
+      : g(lang, 'uxKeyEffectiveHoldDirect', { scope });
+  return { count: 1, detail };
+}
+
 export function resolveEffectiveKeyStatus(
   effective: EffectivePolicyView | null,
   keyPaused: boolean,
@@ -854,10 +919,31 @@ export function resolveEffectiveKeyStatus(
       tone: 'danger',
     };
   }
+  const activeHold = summarizeActiveKeyHolds(effective, lang);
+  if (activeHold && effective?.enforcementStatus !== 'pending') {
+    return {
+      label: g(lang, 'uxKeyEffectiveHoldActive'),
+      detail: activeHold.detail,
+      tone: 'danger',
+    };
+  }
   if (!effective?.binding || !effective.policy) {
+    const activePoolCount = (effective?.sharedPools ?? []).filter(
+      (pool) => pool.state === 'active'
+    ).length;
+    const detail =
+      activePoolCount > 0
+        ? g(
+            lang,
+            effective?.enforcementStatus === 'pending'
+              ? 'uxKeyEffectiveUnboundWithPoolsPendingDetail'
+              : 'uxKeyEffectiveUnboundWithPoolsDetail',
+            { count: activePoolCount }
+          )
+        : g(lang, 'uxKeyEffectiveUnboundDetail');
     return {
       label: g(lang, 'uxKeyEffectiveUnbound'),
-      detail: g(lang, 'uxKeyEffectiveUnboundDetail'),
+      detail,
       tone: 'neutral',
     };
   }
