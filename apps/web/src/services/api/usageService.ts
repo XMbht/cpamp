@@ -1089,7 +1089,7 @@ export type AnalyticsSessionsRequest =
 export interface AnalyticsSessionsResponse {
   generated_at_ms: number;
   window: { from_ms: number; to_ms: number };
-  coverage: { retained_requests: number; attributed_requests: number; is_truncated_by_retention: boolean; is_incomplete?: boolean };
+  coverage: { retained_requests: number; attributed_requests: number; is_truncated_by_retention: boolean; is_incomplete?: boolean; retention_start_ms?: number | null };
   summary: { active_roots: number; unattributed_requests: number; root_metrics: SessionMetrics; child_metrics: SessionMetrics; anomalies: Record<string, number> };
   total: number;
   rows: AnalyticsSessionRow[];
@@ -1100,9 +1100,11 @@ export interface AnalyticsSessionsResponse {
 }
 
 export type AnalyticsSessionSection = 'tree' | 'timeline' | 'composition' | 'requests';
+export type AnalyticsSessionDetailScopeMode = 'window' | 'full_retention';
 export interface AnalyticsSessionDetailRequest {
   session_ref: string;
   section: AnalyticsSessionSection;
+  scope_mode?: AnalyticsSessionDetailScopeMode;
   cursor?: string;
   limit?: number;
 }
@@ -1120,6 +1122,9 @@ export interface AnalyticsSessionCompositionRow {
 export interface AnalyticsSessionDetailResponse {
   session: AnalyticsSessionRow;
   section: AnalyticsSessionSection;
+  scope_mode?: AnalyticsSessionDetailScopeMode;
+  window?: { from_ms: number; to_ms: number };
+  coverage?: { retained_requests: number; attributed_requests: number; is_truncated_by_retention: boolean; is_incomplete?: boolean; retention_start_ms?: number | null };
   total?: number;
   nodes: Array<{ ref: string; parent_ref: string | null; label: string; depth: number; own: SessionMetrics; inclusive: SessionMetrics; anomalies: string[] }>;
   timeline: Array<{ from_ms: number; to_ms: number; metrics: SessionMetrics }>;
