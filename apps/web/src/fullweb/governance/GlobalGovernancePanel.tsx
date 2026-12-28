@@ -583,6 +583,7 @@ export function GlobalGovernancePanel({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [conflictReload, setConflictReload] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
 
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
@@ -605,13 +606,13 @@ export function GlobalGovernancePanel({
     onDataChanged?.();
   }, [onStatusRefreshNeeded, onDataChanged]);
 
-  const loadConfig = useCallback(async () => {
+  const loadConfig = useCallback(async (): Promise<boolean> => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const next = await api.getGlobalConfig();
-      if (!mountedRef.current || loadSeqRef.current !== seq) return;
+      if (!mountedRef.current || loadSeqRef.current !== seq) return false;
       const nextDraft = draftFromConfig(next);
       setConfig(next);
       setDraft(nextDraft);
@@ -619,9 +620,11 @@ export function GlobalGovernancePanel({
       setFieldErrors({});
       setFormError(null);
       setConflictReload(false);
+      return true;
     } catch (err) {
-      if (!mountedRef.current || loadSeqRef.current !== seq) return;
+      if (!mountedRef.current || loadSeqRef.current !== seq) return false;
       setLoadError(formatGovernanceError(err, langRef.current));
+      return false;
     } finally {
       if (mountedRef.current && loadSeqRef.current === seq) {
         setLoading(false);
@@ -756,7 +759,7 @@ export function GlobalGovernancePanel({
   };
 
   const handleDiscard = () => {
-    if (!config || saving || readOnly) return;
+    if (!config || saving || loading || readOnly) return;
     const resetDraft = draftFromConfig(config);
     setDraft(resetDraft);
     setFieldErrors({});
@@ -766,7 +769,7 @@ export function GlobalGovernancePanel({
 
   const handleSave = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (readOnly || !config || saving || !dirty || conflictReload) return;
+    if (readOnly || !config || saving || loading || !dirty || conflictReload) return;
 
     const validated = validateAndBuildGlobalConfig(draft, config, lang);
     if (Object.keys(validated.errors).length > 0) {
@@ -847,8 +850,31 @@ export function GlobalGovernancePanel({
     }
   };
 
-  const disabled = readOnly || saving;
+  const disabled = readOnly || saving || loading;
 
+  const runReloadAndSyncStatus = () => {
+    void loadConfig().then((ok) => {
+      if (ok) onStatusRefreshNeeded?.();
+    });
+  };
+
+  const requestInlineRetry = () => {
+    if (loading || saving) return;
+    if (dirty) {
+      setReloadConfirmOpen(true);
+      return;
+    }
+    runReloadAndSyncStatus();
+  };
+
+  const requestDefaultRefresh = () => {
+    if (loading || saving) return;
+    if (dirty && !conflictReload) {
+      setReloadConfirmOpen(true);
+      return;
+    }
+    runReloadAndSyncStatus();
+  };
   const globalRpmActive = isPositiveInt(draft.traffic.globalRpm);
   const globalRpsActive = isPositiveInt(draft.traffic.globalRps);
   const ipRpmActive = isPositiveInt(draft.traffic.ipRpm);
@@ -872,7 +898,7 @@ export function GlobalGovernancePanel({
         size="sm"
         loading={loading}
         data-testid="global-refresh"
-        onClick={() => void loadConfig()}
+        onClick={requestDefaultRefresh}
       >
         <IconRefreshCw size={15} />
         <span>{g(lang, 'refresh')}</span>
@@ -893,7 +919,13 @@ export function GlobalGovernancePanel({
           icon={<IconTriangleAlert size={16} />}
           testId="global-load-error"
           action={
-            <Button type="button" variant="secondary" size="sm" onClick={() => void loadConfig()}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={loading}
+              onClick={requestInlineRetry}
+            >
               {g(lang, 'retry')}
             </Button>
           }
@@ -912,11 +944,9 @@ export function GlobalGovernancePanel({
               type="button"
               variant="secondary"
               size="sm"
+              loading={loading}
               data-testid="global-conflict-reload"
-              onClick={() => {
-                setConflictReload(false);
-                void loadConfig();
-              }}
+              onClick={runReloadAndSyncStatus}
             >
               {g(lang, 'refresh')}
             </Button>
@@ -1546,7 +1576,7 @@ export function GlobalGovernancePanel({
                   type="button"
                   variant="secondary"
                   size="sm"
-                  disabled={!dirty || saving || readOnly}
+                  disabled={!dirty || disabled}
                   data-testid="global-discard-btn"
                   onClick={handleDiscard}
                 >
@@ -1556,7 +1586,7 @@ export function GlobalGovernancePanel({
                   type="submit"
                   variant="primary"
                   size="sm"
-                  disabled={!dirty || saving || readOnly || conflictReload}
+                  disabled={!dirty || disabled || conflictReload}
                   loading={saving}
                   data-testid="global-save-btn"
                 >
@@ -1684,6 +1714,44 @@ export function GlobalGovernancePanel({
           ) : null}
         </form>
       </Modal>
+
+      {reloadConfirmOpen ? (
+        <Modal
+          open={reloadConfirmOpen}
+          width={440}
+          title={g(lang, 'uxUnsavedGlobalTitle')}
+          onClose={() => setReloadConfirmOpen(false)}
+          footer={
+            <div className={styles.inlineActions}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="global-unsaved-confirm-cancel"
+                onClick={() => setReloadConfirmOpen(false)}
+              >
+                {g(lang, 'cancel')}
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                data-testid="global-unsaved-confirm-continue"
+                onClick={() => {
+                  setReloadConfirmOpen(false);
+                  runReloadAndSyncStatus();
+                }}
+              >
+                {g(lang, 'uxUnsavedGlobalContinue')}
+              </Button>
+            </div>
+          }
+        >
+          <div className={styles.subViewStack} data-testid="global-unsaved-confirm-modal">
+            <p>{g(lang, 'uxUnsavedGlobalBody')}</p>
+          </div>
+        </Modal>
+      ) : null}
     </div>
   );
 }

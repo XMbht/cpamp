@@ -14,10 +14,14 @@ import { useTranslation } from 'react-i18next';
 import { IconX } from './icons';
 import {
   acquireOverlayScrollLock,
+  consumeFallbackDrawerReturnFocus,
   getOverlayFocusableElements,
+  getTopmostDrawerPanel,
+  hasOpenDrawer,
   hasOpenModal,
   hasOpenSelect,
   isTopmostDrawer,
+  recordDrawerReturnFocus,
   registerOpenDrawer,
 } from './overlayEscapeStack';
 import styles from './Drawer.module.scss';
@@ -206,15 +210,59 @@ export function Drawer({
     return acquireOverlayScrollLock('drawer');
   }, [isActive]);
 
+  const drawerTokenRef = useRef<symbol | null>(null);
+
   useEffect(() => {
     if (!isActive || typeof document === 'undefined') return;
-    previouslyFocusedRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const unregisterDrawer = registerOpenDrawer(() => panelRef.current);
+    drawerTokenRef.current = unregisterDrawer.token;
+    return () => {
+      drawerTokenRef.current = null;
+      unregisterDrawer();
+    };
+  }, [isActive]);
+
+  useEffect(() => {
+    if (!isActive || typeof document === 'undefined') return;
+    const activeEl =
+      typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    previouslyFocusedRef.current = activeEl;
+    if (
+      activeEl &&
+      activeEl !== document.body &&
+      (typeof activeEl.closest !== 'function' || !activeEl.closest('[role="dialog"]'))
+    ) {
+      recordDrawerReturnFocus(activeEl);
+    }
     return () => {
       const target = previouslyFocusedRef.current;
       previouslyFocusedRef.current = null;
-      if (typeof target?.focus === 'function') {
+      if (hasOpenDrawer()) {
+        if (hasOpenModal()) return;
+        const topmostPanel = getTopmostDrawerPanel();
+        const insideTopmostDialog =
+          target &&
+          target.isConnected !== false &&
+          (topmostPanel
+            ? typeof topmostPanel.contains === 'function' && topmostPanel.contains(target)
+            : typeof target.closest === 'function' && Boolean(target.closest('[role="dialog"]')));
+        if (insideTopmostDialog && typeof target.focus === 'function') {
+          target.focus();
+        }
+        return;
+      }
+      const fallback = consumeFallbackDrawerReturnFocus();
+      if (hasOpenModal()) return;
+      if (target && target.isConnected !== false && typeof target.focus === 'function') {
         target.focus();
+      } else if (
+        fallback &&
+        fallback.isConnected !== false &&
+        typeof fallback.focus === 'function'
+      ) {
+        fallback.focus();
       }
     };
   }, [isActive]);
@@ -223,7 +271,12 @@ export function Drawer({
     if (!open || typeof document === 'undefined' || typeof window === 'undefined') return;
 
     const focusTimer = globalThis.setTimeout(() => {
-      if (typeof panelRef.current?.focus === 'function') {
+      if (
+        !hasOpenModal() &&
+        drawerTokenRef.current &&
+        isTopmostDrawer(drawerTokenRef.current) &&
+        typeof panelRef.current?.focus === 'function'
+      ) {
         panelRef.current.focus();
       }
     }, 0);
@@ -231,18 +284,21 @@ export function Drawer({
     return () => globalThis.clearTimeout(focusTimer);
   }, [open]);
 
-  const drawerTokenRef = useRef<symbol | null>(null);
-
   useEffect(() => {
-    if (!isActive || typeof document === 'undefined') return;
-    const unregisterDrawer = registerOpenDrawer();
-    drawerTokenRef.current = unregisterDrawer.token;
-    return () => {
-      drawerTokenRef.current = null;
-      unregisterDrawer();
-    };
-  }, [isActive]);
-
+    if (!isClosing || typeof document === 'undefined') return;
+    const activeEl =
+      typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    if (
+      activeEl &&
+      panelRef.current &&
+      (activeEl === panelRef.current ||
+        (typeof panelRef.current.contains === 'function' && panelRef.current.contains(activeEl)))
+    ) {
+      activeEl.blur?.();
+    }
+  }, [isClosing]);
   useEffect(() => {
     if (!isActive || typeof document === 'undefined') return;
 
@@ -262,6 +318,17 @@ export function Drawer({
         event.stopImmediatePropagation?.();
         if (isClosing || !open) return;
         void handleClose();
+        return;
+      }
+      if (
+        (isClosing || !open) &&
+        (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')
+      ) {
+        const token = drawerTokenRef.current;
+        if (token && !hasOpenModal() && isTopmostDrawer(token)) {
+          event.preventDefault();
+          event.stopImmediatePropagation?.();
+        }
         return;
       }
 
@@ -348,6 +415,24 @@ export function Drawer({
         aria-labelledby={title ? titleId : undefined}
         tabIndex={-1}
         onClick={(event) => event.stopPropagation()}
+        onClickCapture={(event) => {
+          if (isClosing || !open) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
+        onKeyDownCapture={(event) => {
+          if (isClosing || !open) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
+        onSubmitCapture={(event) => {
+          if (isClosing || !open) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
       >
         <div className={styles.header}>
           <div className={styles.title} id={title ? titleId : undefined}>

@@ -863,12 +863,23 @@ export function summarizeActiveKeyHolds(
     return { count: 1, detail };
   }
   const hold = directHolds[0];
-  const scope = hold.modelSelector?.trim() || g(lang, 'uxKeyEffectiveHoldAllModels');
+  const scope = hold.modelSelector?.trim();
   if (pending) {
     return {
       count: 1,
-      detail: g(lang, 'uxKeyEffectiveHoldPendingDirect', { scope }),
+      detail: scope
+        ? g(lang, 'uxKeyEffectiveHoldPendingDirect', { scope })
+        : g(lang, 'uxKeyEffectiveHoldPendingDirectAll'),
     };
+  }
+  if (!scope) {
+    const detail =
+      hold.resumesAtMs > 0
+        ? g(lang, 'uxKeyEffectiveHoldDirectAllUntil', {
+            time: formatTimestampCompact(hold.resumesAtMs, lang),
+          })
+        : g(lang, 'uxKeyEffectiveHoldDirectAll');
+    return { count: 1, detail };
   }
   const detail =
     hold.resumesAtMs > 0

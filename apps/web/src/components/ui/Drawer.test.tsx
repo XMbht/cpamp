@@ -96,6 +96,7 @@ const installMinimalDom = () => {
   class HTMLElementMock {
     isConnected = true;
     hiddenAncestor = false;
+    dialogAncestor = false;
     focus = vi.fn();
     hasAttribute() {
       return false;
@@ -110,7 +111,9 @@ const installMinimalDom = () => {
       return false;
     }
     closest(selector: string): unknown {
-      return selector === '[hidden]' && this.hiddenAncestor ? this : null;
+      if (selector === '[hidden]' && this.hiddenAncestor) return this;
+      if (selector === '[role="dialog"]' && this.dialogAncestor) return this;
+      return null;
     }
     getBoundingClientRect() {
       return { top: 40, left: 40, bottom: 72, right: 240, width: 200, height: 32 };
@@ -840,5 +843,199 @@ describe('Drawer overlay close guard', () => {
       regB();
       regA();
     }
+  });
+
+  it('does not steal focus on Detail->Editor transition, restores list trigger when Editor closes, and restores surviving parent drawer trigger', async () => {
+    const listTrigger = domEnv!.createMockElement();
+    const detailEditBtn = domEnv!.createMockElement();
+    detailEditBtn.dialogAncestor = true;
+    const editorInput = domEnv!.createMockElement();
+    editorInput.dialogAncestor = true;
+    domEnv!.setActiveElement(listTrigger);
+
+    await act(async () => {
+      renderer = create(
+        <>
+          <Drawer open={true} title="Detail" onClose={vi.fn()}>
+            <button type="button">Edit</button>
+          </Drawer>
+          <Drawer open={false} title="Editor" onClose={vi.fn()}>
+            <input aria-label="name" />
+          </Drawer>
+        </>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Focus moves to Detail's Edit button, which triggers Detail -> Editor transition in the same render.
+    domEnv!.setActiveElement(detailEditBtn);
+    await act(async () => {
+      renderer!.update(
+        <>
+          <Drawer open={false} title="Detail" onClose={vi.fn()}>
+            <button type="button">Edit</button>
+          </Drawer>
+          <Drawer open={true} title="Editor" onClose={vi.fn()}>
+            <input aria-label="name" />
+          </Drawer>
+        </>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    domEnv!.setActiveElement(editorInput);
+
+    // Detail finishes unmounting: must NOT steal focus back to listTrigger while Editor is open.
+    detailEditBtn.isConnected = false;
+    await act(async () => {
+      vi.advanceTimersByTime(CLOSE_ANIMATION_DURATION + 50);
+    });
+    expect(listTrigger.focus).not.toHaveBeenCalled();
+
+    // When Editor later closes, detailEditBtn is disconnected so focus falls back to listTrigger.
+    await act(async () => {
+      renderer!.update(
+        <>
+          <Drawer open={false} title="Detail" onClose={vi.fn()}>
+            <button type="button">Edit</button>
+          </Drawer>
+          <Drawer open={false} title="Editor" onClose={vi.fn()}>
+            <input aria-label="name" />
+          </Drawer>
+        </>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      vi.advanceTimersByTime(CLOSE_ANIMATION_DURATION + 50);
+    });
+    expect(listTrigger.focus).toHaveBeenCalledTimes(1);
+
+    // Surviving lower drawer case: child drawer closing while parent stays open restores parent trigger.
+    const parentTrigger = domEnv!.createMockElement();
+    parentTrigger.dialogAncestor = true;
+    domEnv!.setActiveElement(listTrigger);
+    await act(async () => {
+      renderer!.update(
+        <>
+          <Drawer open={true} title="Parent" onClose={vi.fn()}>
+            <button type="button">Open Child</button>
+          </Drawer>
+          <Drawer open={false} title="Child" onClose={vi.fn()}>
+            <input aria-label="child" />
+          </Drawer>
+        </>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    domEnv!.setActiveElement(parentTrigger);
+    await act(async () => {
+      renderer!.update(
+        <>
+          <Drawer open={true} title="Parent" onClose={vi.fn()}>
+            <button type="button">Open Child</button>
+          </Drawer>
+          <Drawer open={true} title="Child" onClose={vi.fn()}>
+            <input aria-label="child" />
+          </Drawer>
+        </>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      renderer!.update(
+        <>
+          <Drawer open={true} title="Parent" onClose={vi.fn()}>
+            <button type="button">Open Child</button>
+          </Drawer>
+          <Drawer open={false} title="Child" onClose={vi.fn()}>
+            <input aria-label="child" />
+          </Drawer>
+        </>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      vi.advanceTimersByTime(CLOSE_ANIMATION_DURATION + 50);
+    });
+    expect(parentTrigger.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('consumes fallback focus target when last drawer closes under a modal and blocks Enter/Space while closing', async () => {
+    const staleOutsideBtn = domEnv!.createMockElement();
+    domEnv!.setActiveElement(staleOutsideBtn);
+
+    await act(async () => {
+      renderer = create(
+        <Drawer open={true} title="First" onClose={vi.fn()}>
+          <button type="button">Save</button>
+        </Drawer>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Start closing via parent open=false while a Modal is open:
+    // closing under Modal must consume (clear) the module-level fallback target.
+    const unregisterModal = registerOpenModal();
+    await act(async () => {
+      renderer!.update(
+        <Drawer open={false} title="First" onClose={vi.fn()}>
+          <button type="button">Save</button>
+        </Drawer>
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(CLOSE_ANIMATION_DURATION + 50);
+    });
+    expect(staleOutsideBtn.focus).not.toHaveBeenCalled();
+    unregisterModal();
+
+    // Opening and closing a later drawer from a disconnected element must NOT restore staleOutsideBtn.
+    const disconnectedTrigger = domEnv!.createMockElement();
+    disconnectedTrigger.dialogAncestor = true;
+    domEnv!.setActiveElement(disconnectedTrigger);
+    const onClose = vi.fn();
+    await act(async () => {
+      renderer!.update(
+        <Drawer open={true} title="Second" onClose={onClose}>
+          <button type="button">Create</button>
+        </Drawer>
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    disconnectedTrigger.isConnected = false;
+
+    // Drawer-initiated Escape close -> Enter mid-exit is prevented.
+    await act(async () => {
+      domEnv!.dispatchKey('Escape');
+    });
+    const enterEv = domEnv!.dispatchKey('Enter');
+    expect(enterEv.preventDefault).toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(CLOSE_ANIMATION_DURATION + 50);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      renderer!.update(
+        <Drawer open={false} title="Second" onClose={onClose}>
+          <button type="button">Create</button>
+        </Drawer>
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(CLOSE_ANIMATION_DURATION + 50);
+    });
+    expect(staleOutsideBtn.focus).not.toHaveBeenCalled();
   });
 });

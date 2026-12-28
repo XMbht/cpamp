@@ -233,6 +233,7 @@ export function PolicyEditorDrawer({
   const [accessDraft, setAccessDraft] = useState<AccessRulesDraft>(() => accessViewsToDraft({}));
   const accessDraftRef = useRef(accessDraft);
   accessDraftRef.current = accessDraft;
+  const closingRef = useRef(false);
   const [baselineSerialized, setBaselineSerialized] = useState('');
   const [activeRevision, setActiveRevision] = useState<number | undefined>(
     initialPolicy?.revision
@@ -250,6 +251,8 @@ export function PolicyEditorDrawer({
   const [pendingPayload, setPendingPayload] = useState<CreatePolicyRequest | null>(null);
   const [pendingPresetId, setPendingPresetId] = useState<PolicyPresetId | null>(null);
   const [draftGeneration, setDraftGeneration] = useState(0);
+  const discardReturnFocusRef = useRef<HTMLElement | null>(null);
+  const prevSubViewRef = useRef<'form' | 'confirm_impact' | 'confirm_discard'>('form');
 
   const initKeyRef = useRef<string | null>(null);
   const langRef = useRef(lang);
@@ -284,6 +287,7 @@ export function PolicyEditorDrawer({
     trafficDraftRef.current = initial.traffic;
     setTrafficDraft(initial.traffic);
     accessDraftRef.current = initial.access;
+    closingRef.current = false;
     setAccessDraft(initial.access);
     setBaselineSerialized(
       serializePolicyEditorDraft(initial.name, initial.rules, initial.traffic, initial.access)
@@ -380,18 +384,75 @@ export function PolicyEditorDrawer({
     setDraftGeneration((generation) => generation + 1);
   };
 
+  const enterDiscardConfirm = (presetId: PolicyPresetId | null) => {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const drawerRoot =
+      typeof bodyRef.current?.closest === 'function'
+        ? bodyRef.current.closest('[role="dialog"]')
+        : null;
+    if (
+      activeEl &&
+      activeEl !== document.body &&
+      typeof (activeEl as HTMLElement).focus === 'function' &&
+      (!drawerRoot || drawerRoot.contains(activeEl))
+    ) {
+      discardReturnFocusRef.current = activeEl as HTMLElement;
+    } else {
+      discardReturnFocusRef.current = null;
+    }
+    reloadSeqRef.current += 1;
+    setReloadingConflict(false);
+    setPendingPresetId(presetId);
+    setSubView('confirm_discard');
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  };
+
   const applyPreset = (presetId: PolicyPresetId) => {
     if (readOnly || saving || presetId === selectedPresetId) return;
     if (dirty) {
-      setPendingPresetId(presetId);
-      setSubView('confirm_discard');
-      if (bodyRef.current) {
-        bodyRef.current.scrollTop = 0;
-      }
+      enterDiscardConfirm(presetId);
       return;
     }
     commitPreset(presetId);
   };
+
+  useEffect(() => {
+    const prevSubView = prevSubViewRef.current;
+    prevSubViewRef.current = subView;
+    if (!open) {
+      discardReturnFocusRef.current = null;
+      return;
+    }
+    if (typeof document === 'undefined') return;
+    if (subView === 'confirm_discard' && prevSubView !== 'confirm_discard') {
+      const keepBtn =
+        typeof document.querySelector === 'function'
+          ? document.querySelector<HTMLElement>('[data-testid="policy-discard-keep"]')
+          : null;
+      keepBtn?.focus?.();
+    } else if (prevSubView === 'confirm_discard' && subView === 'form') {
+      const prev = discardReturnFocusRef.current;
+      discardReturnFocusRef.current = null;
+      const canFocusPrev =
+        prev &&
+        prev.isConnected !== false &&
+        typeof prev.focus === 'function' &&
+        !('disabled' in prev && (prev as HTMLButtonElement).disabled);
+      if (canFocusPrev) {
+        prev.focus();
+      } else {
+        const fallback =
+          typeof bodyRef.current?.querySelector === 'function'
+            ? bodyRef.current.querySelector<HTMLElement>(
+                'input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled)'
+              )
+            : null;
+        fallback?.focus?.();
+      }
+    }
+  }, [open, subView]);
 
   const handleRulesChange = useCallback((nextRules: QuotaRuleDraft[]) => {
     const prevRules = rulesRef.current;
@@ -619,7 +680,7 @@ export function PolicyEditorDrawer({
   };
 
   const handleConflictReload = async () => {
-    if (saving || reloadingConflict) return;
+    if (!open || closingRef.current || saving || reloadingConflict) return;
     if (mode !== 'edit' || !initialPolicy) {
       setConflictDetected(false);
       setSubmitError(null);
@@ -664,7 +725,9 @@ export function PolicyEditorDrawer({
 
   const handleValidateAndSubmit = (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (readOnly || saving || conflictDetected || subView !== 'form') return;
+    if (!open || closingRef.current || readOnly || saving || conflictDetected || subView !== 'form') {
+      return;
+    }
     const mergedErrors: Record<string, string> = {};
     let firstError: string | undefined;
     const recordError = (key: string, message: string) => {
@@ -808,30 +871,20 @@ export function PolicyEditorDrawer({
     if (saving) return false;
     if (subView === 'confirm_discard') return false;
     if (dirty) {
-      reloadSeqRef.current += 1;
-      setReloadingConflict(false);
-      setPendingPresetId(null);
-      setSubView('confirm_discard');
-      if (bodyRef.current) {
-        bodyRef.current.scrollTop = 0;
-      }
+      enterDiscardConfirm(null);
       return false;
     }
+    closingRef.current = true;
     return true;
   };
 
   const requestClose = () => {
     if (saving) return;
     if (dirty) {
-      reloadSeqRef.current += 1;
-      setReloadingConflict(false);
-      setPendingPresetId(null);
-      setSubView('confirm_discard');
-      if (bodyRef.current) {
-        bodyRef.current.scrollTop = 0;
-      }
+      enterDiscardConfirm(null);
       return;
     }
+    closingRef.current = true;
     onClose();
   };
 
@@ -841,12 +894,13 @@ export function PolicyEditorDrawer({
   };
 
   const confirmDiscard = () => {
+    if (!open || saving) return;
     if (pendingPresetId) {
       commitPreset(pendingPresetId);
       return;
     }
+    closingRef.current = true;
     setPendingPresetId(null);
-    setSubView('form');
     onClose();
   };
 
@@ -858,7 +912,7 @@ export function PolicyEditorDrawer({
             type="button"
             variant="ghost"
             size="sm"
-            disabled={saving}
+            disabled={saving || !open}
             data-testid="policy-discard-keep"
             onClick={cancelDiscard}
           >
@@ -870,7 +924,7 @@ export function PolicyEditorDrawer({
             type="button"
             variant="danger"
             size="sm"
-            disabled={saving}
+            disabled={saving || !open}
             data-testid="policy-discard-confirm"
             onClick={confirmDiscard}
           >
@@ -885,7 +939,7 @@ export function PolicyEditorDrawer({
             type="button"
             variant="ghost"
             size="sm"
-            disabled={saving}
+            disabled={saving || !open}
             onClick={() => setSubView('form')}
           >
             {g(lang, 'back')}
@@ -897,10 +951,10 @@ export function PolicyEditorDrawer({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={readOnly || conflictDetected || !pendingPayload}
+            disabled={readOnly || conflictDetected || !pendingPayload || !open}
             data-testid="policy-impact-confirm"
             onClick={() => {
-              if (pendingPayload) void submitPayload(pendingPayload);
+              if (open && pendingPayload) void submitPayload(pendingPayload);
             }}
           >
             {g(lang, 'confirm')}
@@ -910,7 +964,13 @@ export function PolicyEditorDrawer({
     ) : (
       <DrawerActionFooter
         left={
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={requestClose}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={saving || !open}
+            onClick={requestClose}
+          >
             {g(lang, 'cancel')}
           </Button>
         }
@@ -921,7 +981,7 @@ export function PolicyEditorDrawer({
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={readOnly || conflictDetected}
+            disabled={readOnly || conflictDetected || !open}
             data-testid="policy-editor-save"
           >
             {mode === 'edit' ? g(lang, 'save') : g(lang, 'create')}
@@ -936,7 +996,7 @@ export function PolicyEditorDrawer({
       width={DRAWER_WIDTH.LG}
       onClose={handleClose}
       onBeforeClose={handleBeforeClose}
-      closeDisabled={saving}
+      closeDisabled={saving || subView === 'confirm_discard'}
       bodyRef={bodyRef}
       title={
         <DrawerIdentityHeader
@@ -1024,9 +1084,9 @@ export function PolicyEditorDrawer({
               {subView === 'confirm_discard' ? (
                 <div className={styles.subViewStack} data-testid="policy-discard-subview">
                   <DrawerSubViewHeader
-                    backLabel={g(lang, 'uxDiscardKeepEditing')}
+                    backLabel={g(lang, 'back')}
                     onBack={cancelDiscard}
-                    backDisabled={saving}
+                    backDisabled={saving || !open}
                     title={g(lang, 'uxDiscardEditorTitle')}
                   />
                   <DrawerNotice tone="warning" icon={<IconTriangleAlert size={16} />}>

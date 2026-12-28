@@ -2214,13 +2214,15 @@ describe('GovernancePoliciesPanel', () => {
     await setInput(r, 'policy-name-input', 'Custom unsaved policy');
     await click(r, 'mock-drawer-close');
     expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+    expect(byTestId(r, 'mock-drawer-close').props.disabled).toBe(true);
+    const discardBackBtn = byTestId(r, 'policy-discard-subview').findAllByType('button')[0];
+    expect(textOf(discardBackBtn)).toContain('Back');
 
-    // Keeping edits returns to the form with typed values intact.
+    // Keeping edits returns to the form with typed values intact and re-enables drawer close.
     await click(r, 'policy-discard-keep');
     expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
+    expect(byTestId(r, 'mock-drawer-close').props.disabled).toBe(false);
     expect(byTestId(r, 'policy-name-input').props.value).toBe('Custom unsaved policy');
-
-    // Switching to another template while dirty also asks before overwriting.
     await click(r, 'policy-preset-trial');
     expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
     await click(r, 'policy-discard-keep');
@@ -2324,5 +2326,61 @@ describe('GovernancePoliciesPanel', () => {
     await click(r, 'policy-discard-keep');
     expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
     expect(byTestId(r, 'policy-access-model-input').props.value).toBe('claude-sonnet-draft');
+  });
+
+  it('moves focus to policy-discard-keep on confirm_discard, restores prior focus on Keep editing, and refreshes status on load retry', async () => {
+    const prevFocus = vi.fn();
+    const keepFocus = vi.fn();
+    const prevEl = { focus: prevFocus, isConnected: true };
+    const keepEl = { focus: keepFocus };
+    vi.stubGlobal('document', {
+      body: {},
+      activeElement: prevEl,
+      querySelector: (selector: string) =>
+        selector === '[data-testid="policy-discard-keep"]' ? keepEl : null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const { api } = makeApi();
+    const r = await mount(api);
+    await openEditorInCreate(r);
+    await setInput(r, 'policy-name-input', 'Focus round-trip policy');
+    await click(r, 'mock-drawer-close');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(1);
+    expect(keepFocus).toHaveBeenCalledTimes(1);
+
+    await click(r, 'policy-discard-keep');
+    expect(allByTestId(r, 'policy-discard-subview')).toHaveLength(0);
+    expect(prevFocus).toHaveBeenCalledTimes(1);
+    await act(async () => r.unmount());
+    renderer = null;
+    vi.unstubAllGlobals();
+
+    let attempts = 0;
+    const onStatusRefreshNeeded = vi.fn();
+    const flaky = makeApi({
+      listPolicies: () => {
+        attempts += 1;
+        if (attempts <= 2) throw new PublicApiError('network');
+        return [makePolicy()];
+      },
+    });
+    const r2 = await mount(flaky.api, { onStatusRefreshNeeded });
+    // Failed retry keeps inline error without double-reporting a separate status failure.
+    await act(async () => {
+      byTestId(r2, 'policy-load-error').findByType('button').props.onClick();
+    });
+    await flush();
+    expect(onStatusRefreshNeeded).not.toHaveBeenCalled();
+    expect(allByTestId(r2, 'policy-load-error')).toHaveLength(1);
+
+    // Successful retry clears load error and triggers status refresh.
+    await act(async () => {
+      byTestId(r2, 'policy-load-error').findByType('button').props.onClick();
+    });
+    await flush();
+    expect(onStatusRefreshNeeded).toHaveBeenCalledTimes(1);
+    expect(allByTestId(r2, 'policy-load-error')).toHaveLength(0);
   });
 });

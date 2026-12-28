@@ -30,6 +30,7 @@ import {
   resolveEffectiveKeyStatus,
   ruleFieldsToIntentMode,
   secondsToAnomalyHuman,
+  summarizeActiveKeyHolds,
   type QuotaIntentMode,
 } from './governanceIntent';
 import { getPolicyPresets } from './governancePresets';
@@ -775,7 +776,7 @@ describe('governanceIntent: localizeDecisionResult and effective key status', ()
       resolveEffectiveKeyStatus(unboundWithActivePool, false, 'embedded_enabled', lang)
     ).toEqual({
       label: 'No policy bound',
-      detail: 'No policy bound; global limits and active shared pools (1) apply.',
+      detail: 'Global limits and active shared pools (1) apply.',
       tone: 'neutral',
     });
 
@@ -787,8 +788,7 @@ describe('governanceIntent: localizeDecisionResult and effective key status', ()
       resolveEffectiveKeyStatus(unboundPendingWithActivePool, false, 'embedded_enabled', lang)
     ).toEqual({
       label: 'No policy bound',
-      detail:
-        'No policy bound; global limits and active shared pools (1) will apply after gateway sync.',
+      detail: 'Global limits and active shared pools (1) will apply after gateway sync.',
       tone: 'neutral',
     });
     // Stale direct holds on a disabled policy or disabled binding are ignored,
@@ -820,6 +820,41 @@ describe('governanceIntent: localizeDecisionResult and effective key status', ()
       detail: 'Shared pool "Team shared pool" is temporarily blocking matching requests.',
       tone: 'danger',
     });
+    // Direct all-models hold (no modelSelector) uses dedicated whole-key copy without "all models" interpolation.
+    const withAllModelsHold = makeEffective({
+      ...boundActive,
+      softHolds: [{ ...directHold, modelSelector: undefined }],
+    });
+    expect(resolveEffectiveKeyStatus(withAllModelsHold, false, 'embedded_enabled', lang)).toEqual({
+      label: 'Active quota hold',
+      detail: 'Requests for this key are temporarily blocked.',
+      tone: 'danger',
+    });
+    const withPendingAllModelsHold = makeEffective({
+      ...withAllModelsHold,
+      enforcementStatus: 'pending',
+    });
+    expect(summarizeActiveKeyHolds(withPendingAllModelsHold, lang)).toEqual({
+      count: 1,
+      detail: 'A quota hold for this key is recorded and will apply once gateway sync completes.',
+    });
+
+    // Russian multi-hold copy stays grammatically neutral for counts >= 5 and zh uses 「...」 quotes.
+    const withFiveHolds = makeEffective({
+      ...boundActive,
+      softHolds: Array.from({ length: 5 }, (_, idx) => ({
+        ...directHold,
+        ruleId: `r${idx}`.repeat(16).slice(0, 32),
+      })),
+    });
+    expect(resolveEffectiveKeyStatus(withFiveHolds, false, 'embedded_enabled', 'ru')).toEqual({
+      label: 'Активна блокировка по квоте',
+      detail: 'Сейчас действуют активные блокировки по квоте (5).',
+      tone: 'danger',
+    });
+    expect(resolveEffectiveKeyStatus(withPoolHold, false, 'embedded_enabled', 'zh-CN').detail).toBe(
+      '共享配额池「Team shared pool」当前正临时拦截匹配请求。'
+    );
   });
 });
 

@@ -477,14 +477,18 @@ export function GovernanceWorkspacePage({
         </DrawerStatusPill>
       ) : null}
       {statusRefreshError ? (
-        <DrawerStatusPill
-          tone="warning"
-          dot
-          testId="governance-status-stale-pill"
+        <button
+          type="button"
+          className={styles.staleStatusButton}
+          data-testid="governance-status-stale-pill"
+          disabled={refreshing}
           title={formatGovernanceError(statusRefreshError, lang)}
+          aria-label={`${g(lang, 'retry')}: ${g(lang, 'uxStatusRefreshStale')} — ${formatGovernanceError(statusRefreshError, lang)}`}
+          onClick={refreshStatus}
         >
-          {g(lang, 'uxStatusRefreshStale')}
-        </DrawerStatusPill>
+          <span className={styles.staleStatusDot} aria-hidden="true" />
+          <span>{g(lang, 'uxStatusRefreshStale')}</span>
+        </button>
       ) : null}
       {refreshButton}
     </>

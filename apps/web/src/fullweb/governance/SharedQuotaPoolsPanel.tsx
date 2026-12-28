@@ -193,6 +193,9 @@ export function SharedQuotaPoolsPanel({
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorSubView, setEditorSubView] = useState<'form' | 'confirm_discard'>('form');
+  const editorDiscardReturnFocusRef = useRef<HTMLElement | null>(null);
+  const prevEditorSubViewRef = useRef<'form' | 'confirm_discard'>('form');
+  const editorClosingRef = useRef(false);
   const [editorState, setEditorState] = useState<EditorState>({
     mode: 'create',
     pool: null,
@@ -278,28 +281,29 @@ export function SharedQuotaPoolsPanel({
     setCopiedId(false);
   }, []);
 
-  const loadPools = useCallback(async () => {
+  const loadPools = useCallback(async (): Promise<boolean> => {
     const seq = (poolsSeqRef.current += 1);
     setLoading(true);
     setLoadError(null);
     try {
       const list = await api.listPools();
-      if (!mountedRef.current || poolsSeqRef.current !== seq) return;
+      if (!mountedRef.current || poolsSeqRef.current !== seq) return false;
       setPools(list);
       const openPoolId = selectedPoolIdRef.current;
       if (openPoolId && !list.some((item) => item.id === openPoolId)) {
         clearDetailState();
       }
+      return true;
     } catch (err) {
-      if (!mountedRef.current || poolsSeqRef.current !== seq) return;
+      if (!mountedRef.current || poolsSeqRef.current !== seq) return false;
       setLoadError(formatGovernanceError(err, langRef.current));
+      return false;
     } finally {
       if (mountedRef.current && poolsSeqRef.current === seq) {
         setLoading(false);
       }
     }
   }, [api, clearDetailState]);
-
   const loadKeys = useCallback(async () => {
     const seq = (keysSeqRef.current += 1);
     setKeysLoading(true);
@@ -521,6 +525,41 @@ export function SharedQuotaPoolsPanel({
     editorSaving
   );
 
+  useEffect(() => {
+    const prevSubView = prevEditorSubViewRef.current;
+    prevEditorSubViewRef.current = editorSubView;
+    if (!editorOpen) {
+      editorDiscardReturnFocusRef.current = null;
+      return;
+    }
+    if (typeof document === 'undefined') return;
+    if (editorSubView === 'confirm_discard' && prevSubView !== 'confirm_discard') {
+      const keepBtn =
+        typeof document.querySelector === 'function'
+          ? document.querySelector<HTMLElement>('[data-testid="pool-discard-keep"]')
+          : null;
+      keepBtn?.focus?.();
+    } else if (prevSubView === 'confirm_discard' && editorSubView === 'form') {
+      const prev = editorDiscardReturnFocusRef.current;
+      editorDiscardReturnFocusRef.current = null;
+      const canFocusPrev =
+        prev &&
+        prev.isConnected !== false &&
+        typeof prev.focus === 'function' &&
+        !('disabled' in prev && (prev as HTMLButtonElement).disabled);
+      if (canFocusPrev) {
+        prev.focus();
+      } else {
+        const fallback =
+          typeof editorBodyRef.current?.querySelector === 'function'
+            ? editorBodyRef.current.querySelector<HTMLElement>(
+                'input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled)'
+              )
+            : null;
+        fallback?.focus?.();
+      }
+    }
+  }, [editorOpen, editorSubView]);
   const keyById = useMemo(() => new Map(keys.map((item) => [item.id, item] as const)), [keys]);
 
   const keyLabel = useCallback(
@@ -968,6 +1007,7 @@ export function SharedQuotaPoolsPanel({
     });
     setEditorBaselineSerialized(serializePoolEditorDraft('', initialRules));
     setEditorSubView('form');
+    editorClosingRef.current = false;
     setEditorFieldErrors({});
     editorReloadSeqRef.current += 1;
     setEditorReloadingConflict(false);
@@ -1001,45 +1041,60 @@ export function SharedQuotaPoolsPanel({
     setEditorReloadingConflict(false);
     setEditorSubmitError(null);
     setEditorConflict(false);
+    editorClosingRef.current = false;
     setEditorOpen(true);
     if (editorBodyRef.current) {
       editorBodyRef.current.scrollTop = 0;
     }
   };
-
   const closeEditor = () => {
-    if (editorSaving) return;
+    if (!editorOpen || editorSaving) return;
+    editorClosingRef.current = true;
     editorReloadSeqRef.current += 1;
     setEditorReloadingConflict(false);
-    setEditorSubView('form');
     setEditorOpen(false);
   };
+  const enterEditorDiscardConfirm = () => {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const drawerRoot =
+      typeof editorBodyRef.current?.closest === 'function'
+        ? editorBodyRef.current.closest('[role="dialog"]')
+        : null;
+    if (
+      activeEl &&
+      activeEl !== document.body &&
+      typeof (activeEl as HTMLElement).focus === 'function' &&
+      (!drawerRoot || drawerRoot.contains(activeEl))
+    ) {
+      editorDiscardReturnFocusRef.current = activeEl as HTMLElement;
+    } else {
+      editorDiscardReturnFocusRef.current = null;
+    }
+    // Cancel any in-flight conflict reload so a late response cannot overwrite
+    // or dismiss the discard confirmation subview.
+    editorReloadSeqRef.current += 1;
+    setEditorReloadingConflict(false);
+    setEditorSubView('confirm_discard');
+    if (editorBodyRef.current) {
+      editorBodyRef.current.scrollTop = 0;
+    }
+  };
+
   const handleEditorBeforeClose = () => {
     if (editorSaving) return false;
     if (editorSubView === 'confirm_discard') return false;
     if (editorDirty) {
-      // Cancel any in-flight conflict reload so a late response cannot overwrite
-      // or dismiss the discard confirmation subview.
-      editorReloadSeqRef.current += 1;
-      setEditorReloadingConflict(false);
-      setEditorSubView('confirm_discard');
-      if (editorBodyRef.current) {
-        editorBodyRef.current.scrollTop = 0;
-      }
+      enterEditorDiscardConfirm();
       return false;
     }
+    editorClosingRef.current = true;
     return true;
   };
 
   const requestCloseEditor = () => {
     if (editorSaving) return;
     if (editorDirty) {
-      editorReloadSeqRef.current += 1;
-      setEditorReloadingConflict(false);
-      setEditorSubView('confirm_discard');
-      if (editorBodyRef.current) {
-        editorBodyRef.current.scrollTop = 0;
-      }
+      enterEditorDiscardConfirm();
       return;
     }
     closeEditor();
@@ -1083,7 +1138,7 @@ export function SharedQuotaPoolsPanel({
   }, []);
 
   const handleEditorConflictReload = async () => {
-    if (editorSaving || editorReloadingConflict) return;
+    if (!editorOpen || editorClosingRef.current || editorSaving || editorReloadingConflict) return;
     if (editorState.mode !== 'edit' || !editorState.pool) {
       setEditorConflict(false);
       setEditorSubmitError(null);
@@ -1145,7 +1200,16 @@ export function SharedQuotaPoolsPanel({
   };
   const submitEditor = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (readOnly || editorSaving || editorConflict || editorSubView !== 'form') return;
+    if (
+      !editorOpen ||
+      editorClosingRef.current ||
+      readOnly ||
+      editorSaving ||
+      editorConflict ||
+      editorSubView !== 'form'
+    ) {
+      return;
+    }
     const mergedErrors: Record<string, string> = {};
     let firstError: string | undefined;
     const recordError = (key: string, message: string) => {
@@ -1597,7 +1661,7 @@ export function SharedQuotaPoolsPanel({
             type="button"
             variant="ghost"
             size="sm"
-            disabled={editorSaving}
+            disabled={editorSaving || !editorOpen}
             data-testid="pool-discard-keep"
             onClick={() => setEditorSubView('form')}
           >
@@ -1609,7 +1673,7 @@ export function SharedQuotaPoolsPanel({
             type="button"
             variant="danger"
             size="sm"
-            disabled={editorSaving}
+            disabled={editorSaving || !editorOpen}
             data-testid="pool-discard-confirm"
             onClick={closeEditor}
           >
@@ -1624,7 +1688,7 @@ export function SharedQuotaPoolsPanel({
             type="button"
             variant="ghost"
             size="sm"
-            disabled={editorSaving}
+            disabled={editorSaving || !editorOpen}
             onClick={requestCloseEditor}
           >
             {g(lang, 'cancel')}
@@ -1637,7 +1701,7 @@ export function SharedQuotaPoolsPanel({
             variant="primary"
             size="sm"
             loading={editorSaving}
-            disabled={readOnly || editorConflict}
+            disabled={readOnly || editorConflict || !editorOpen}
             data-testid="pool-editor-save"
           >
             {editorState.mode === 'edit' ? g(lang, 'save') : g(lang, 'create')}
@@ -1720,7 +1784,16 @@ export function SharedQuotaPoolsPanel({
           icon={<IconTriangleAlert size={16} />}
           testId="pool-load-error"
           action={
-            <Button type="button" variant="secondary" size="sm" onClick={() => void loadPools()}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void loadPools().then((ok) => {
+                  if (ok) onStatusRefreshNeeded?.();
+                });
+              }}
+            >
               {g(lang, 'retry')}
             </Button>
           }
@@ -2477,7 +2550,7 @@ export function SharedQuotaPoolsPanel({
         width={DRAWER_WIDTH.MD}
         onClose={closeEditor}
         onBeforeClose={handleEditorBeforeClose}
-        closeDisabled={editorSaving}
+        closeDisabled={editorSaving || editorSubView === 'confirm_discard'}
         bodyRef={editorBodyRef}
         title={
           <DrawerIdentityHeader
@@ -2503,9 +2576,9 @@ export function SharedQuotaPoolsPanel({
             {editorSubView === 'confirm_discard' ? (
               <div className={styles.subViewStack} data-testid="pool-discard-subview">
                 <DrawerSubViewHeader
-                  backLabel={g(lang, 'uxDiscardKeepEditing')}
+                  backLabel={g(lang, 'back')}
                   onBack={() => setEditorSubView('form')}
-                  backDisabled={editorSaving}
+                  backDisabled={editorSaving || !editorOpen}
                   title={g(lang, 'uxDiscardEditorTitle')}
                 />
                 <DrawerNotice tone="warning" icon={<IconTriangleAlert size={16} />}>

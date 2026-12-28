@@ -769,6 +769,8 @@ const en = {
   uxKeyEffectiveHoldActive: 'Active quota hold',
   uxKeyEffectiveHoldDirect: 'Requests matching {scope} are temporarily blocked.',
   uxKeyEffectiveHoldDirectUntil: 'Requests matching {scope} are temporarily blocked until {time}.',
+  uxKeyEffectiveHoldDirectAll: 'Requests for this key are temporarily blocked.',
+  uxKeyEffectiveHoldDirectAllUntil: 'Requests for this key are temporarily blocked until {time}.',
   uxKeyEffectiveHoldPool: 'Shared pool "{pool}" is temporarily blocking matching requests.',
   uxKeyEffectiveHoldPoolUntil:
     'Shared pool "{pool}" is temporarily blocking matching requests until {time}.',
@@ -776,15 +778,16 @@ const en = {
   uxKeyEffectiveHoldPendingTitle: 'Quota hold (pending gateway sync)',
   uxKeyEffectiveHoldPendingDirect:
     'A quota hold for {scope} is recorded and will apply once gateway sync completes.',
+  uxKeyEffectiveHoldPendingDirectAll:
+    'A quota hold for this key is recorded and will apply once gateway sync completes.',
   uxKeyEffectiveHoldPendingPool:
     'Shared pool "{pool}" has a recorded quota hold that will apply once gateway sync completes.',
   uxKeyEffectiveHoldPendingMultiple:
     '{count} quota holds are recorded and will apply once gateway sync completes.',
-  uxKeyEffectiveHoldAllModels: 'this key',
-  uxKeyEffectiveUnboundWithPoolsDetail:
-    'No policy bound; global limits and active shared pools ({count}) apply.',
+  uxSoftHoldPendingNote: 'Pending gateway sync',
+  uxKeyEffectiveUnboundWithPoolsDetail: 'Global limits and active shared pools ({count}) apply.',
   uxKeyEffectiveUnboundWithPoolsPendingDetail:
-    'No policy bound; global limits and active shared pools ({count}) will apply after gateway sync.',
+    'Global limits and active shared pools ({count}) will apply after gateway sync.',
 };
 
 const zh: typeof en = {
@@ -1508,21 +1511,24 @@ const zh: typeof en = {
   uxKeyEffectiveHoldActive: '触发配额拦截',
   uxKeyEffectiveHoldDirect: '命中 {scope} 的请求当前正被临时拦截。',
   uxKeyEffectiveHoldDirectUntil: '命中 {scope} 的请求在 {time} 前暂被拦截。',
-  uxKeyEffectiveHoldPool: '共享配额池“{pool}”当前正临时拦截匹配请求。',
-  uxKeyEffectiveHoldPoolUntil: '共享配额池“{pool}”在 {time} 前暂拦匹配请求。',
+  uxKeyEffectiveHoldDirectAll: '该密钥的请求当前正被临时拦截。',
+  uxKeyEffectiveHoldDirectAllUntil: '该密钥的请求在 {time} 前暂被拦截。',
+  uxKeyEffectiveHoldPool: '共享配额池「{pool}」当前正临时拦截匹配请求。',
+  uxKeyEffectiveHoldPoolUntil: '共享配额池「{pool}」在 {time} 前暂拦匹配请求。',
   uxKeyEffectiveHoldMultiple: '当前有 {count} 条活跃配额拦截正在生效。',
   uxKeyEffectiveHoldPendingTitle: '配额拦截（待网关同步）',
   uxKeyEffectiveHoldPendingDirect:
     '当前快照已记录针对 {scope} 的配额拦截，将在网关同步完成后生效。',
+  uxKeyEffectiveHoldPendingDirectAll:
+    '当前快照已记录该密钥的配额拦截，将在网关同步完成后生效。',
   uxKeyEffectiveHoldPendingPool:
-    '共享配额池“{pool}”已记录配额拦截，将在网关同步完成后生效。',
+    '共享配额池「{pool}」已记录配额拦截，将在网关同步完成后生效。',
   uxKeyEffectiveHoldPendingMultiple:
     '当前快照已记录 {count} 条配额拦截，将在网关同步完成后生效。',
-  uxKeyEffectiveHoldAllModels: '该密钥',
-  uxKeyEffectiveUnboundWithPoolsDetail:
-    '未绑定策略，目前适用全局限制及 {count} 个生效中的共享配额池。',
+  uxSoftHoldPendingNote: '待网关同步生效',
+  uxKeyEffectiveUnboundWithPoolsDetail: '目前适用全局限制及 {count} 个生效中的共享配额池。',
   uxKeyEffectiveUnboundWithPoolsPendingDetail:
-    '未绑定策略；全局限制及 {count} 个共享配额池将在网关同步完成后生效。',
+    '全局限制及 {count} 个共享配额池将在网关同步完成后生效。',
 };
 
 const tw: typeof en = {
@@ -2247,21 +2253,24 @@ const tw: typeof en = {
   uxKeyEffectiveHoldActive: '觸發配額攔截',
   uxKeyEffectiveHoldDirect: '符合 {scope} 的請求目前正被暫時攔截。',
   uxKeyEffectiveHoldDirectUntil: '符合 {scope} 的請求在 {time} 前暫時被攔截。',
+  uxKeyEffectiveHoldDirectAll: '此金鑰的請求目前正被暫時攔截。',
+  uxKeyEffectiveHoldDirectAllUntil: '此金鑰的請求在 {time} 前暫時被攔截。',
   uxKeyEffectiveHoldPool: '共用配額池「{pool}」目前正暫時攔截符合的請求。',
   uxKeyEffectiveHoldPoolUntil: '共用配額池「{pool}」在 {time} 前暫時攔截符合的請求。',
   uxKeyEffectiveHoldMultiple: '目前有 {count} 條活躍配額攔截正在生效。',
   uxKeyEffectiveHoldPendingTitle: '配額攔截（待閘道同步）',
   uxKeyEffectiveHoldPendingDirect:
     '目前快照已記錄針對 {scope} 的配額攔截，將在閘道同步完成後生效。',
+  uxKeyEffectiveHoldPendingDirectAll:
+    '目前快照已記錄此金鑰的配額攔截，將在閘道同步完成後生效。',
   uxKeyEffectiveHoldPendingPool:
     '共用配額池「{pool}」已記錄配額攔截，將在閘道同步完成後生效。',
   uxKeyEffectiveHoldPendingMultiple:
     '目前快照已記錄 {count} 條配額攔截，將在閘道同步完成後生效。',
-  uxKeyEffectiveHoldAllModels: '此金鑰',
-  uxKeyEffectiveUnboundWithPoolsDetail:
-    '尚未綁定策略，目前適用全域限制及 {count} 個生效中的共用配額池。',
+  uxSoftHoldPendingNote: '待閘道同步生效',
+  uxKeyEffectiveUnboundWithPoolsDetail: '目前適用全域限制及 {count} 個生效中的共用配額池。',
   uxKeyEffectiveUnboundWithPoolsPendingDetail:
-    '尚未綁定策略；全域限制及 {count} 個共用配額池將在閘道同步完成後生效。',
+    '全域限制及 {count} 個共用配額池將在閘道同步完成後生效。',
 };
 
 const ru: typeof en = {
@@ -3013,22 +3022,26 @@ const ru: typeof en = {
   uxKeyEffectiveHoldActive: 'Активна блокировка по квоте',
   uxKeyEffectiveHoldDirect: 'Запросы для {scope} временно заблокированы.',
   uxKeyEffectiveHoldDirectUntil: 'Запросы для {scope} временно заблокированы до {time}.',
+  uxKeyEffectiveHoldDirectAll: 'Запросы этого ключа временно заблокированы.',
+  uxKeyEffectiveHoldDirectAllUntil: 'Запросы этого ключа временно заблокированы до {time}.',
   uxKeyEffectiveHoldPool: 'Общий пул «{pool}» временно блокирует соответствующие запросы.',
   uxKeyEffectiveHoldPoolUntil:
     'Общий пул «{pool}» временно блокирует соответствующие запросы до {time}.',
-  uxKeyEffectiveHoldMultiple: 'Сейчас действуют {count} активные блокировки по квоте.',
+  uxKeyEffectiveHoldMultiple: 'Сейчас действуют активные блокировки по квоте ({count}).',
   uxKeyEffectiveHoldPendingTitle: 'Блокировка по квоте (ожидает синхронизации)',
   uxKeyEffectiveHoldPendingDirect:
     'Записана блокировка по квоте для {scope}; она начнёт действовать после синхронизации шлюза.',
+  uxKeyEffectiveHoldPendingDirectAll:
+    'Записана блокировка по квоте для этого ключа; она начнёт действовать после синхронизации шлюза.',
   uxKeyEffectiveHoldPendingPool:
     'В общем пуле «{pool}» записана блокировка по квоте; она начнёт действовать после синхронизации шлюза.',
   uxKeyEffectiveHoldPendingMultiple:
     'Записаны блокировки по квоте ({count}); они начнут действовать после синхронизации шлюза.',
-  uxKeyEffectiveHoldAllModels: 'этого ключа',
+  uxSoftHoldPendingNote: 'Ожидает синхронизации шлюза',
   uxKeyEffectiveUnboundWithPoolsDetail:
-    'Политика не привязана — действуют глобальные лимиты и активные общие пулы ({count}).',
+    'Действуют глобальные лимиты и активные общие пулы ({count}).',
   uxKeyEffectiveUnboundWithPoolsPendingDetail:
-    'Политика не привязана — глобальные лимиты и активные общие пулы ({count}) вступят в силу после синхронизации шлюза.',
+    'Глобальные лимиты и активные общие пулы ({count}) вступят в силу после синхронизации шлюза.',
 };
 
 function dictionary(languageOverride?: string): typeof en {
