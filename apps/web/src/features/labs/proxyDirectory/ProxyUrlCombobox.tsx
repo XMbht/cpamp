@@ -120,6 +120,7 @@ function ProxyUrlComboboxInner({
   disabled = false,
   allowCredentials,
   allowEmptyGlobalFallback,
+  allowDirect = true,
   label,
   helperText,
   error,
@@ -456,7 +457,10 @@ function ProxyUrlComboboxInner({
   }, [activeItems, value]);
 
   const choices = useMemo<ComboboxChoice[]>(() => {
-    const list: ComboboxChoice[] = [{ kind: 'direct', key: 'quick:direct', disabled: false }];
+    const list: ComboboxChoice[] = [];
+    if (allowDirect) {
+      list.push({ kind: 'direct', key: 'quick:direct', disabled: false });
+    }
     if (allowEmptyGlobalFallback) {
       list.push({ kind: 'clear', key: 'quick:clear', disabled: false });
     }
@@ -472,7 +476,7 @@ function ProxyUrlComboboxInner({
       });
     }
     return list;
-  }, [allowCredentials, allowEmptyGlobalFallback, filteredDirectoryItems]);
+  }, [allowCredentials, allowDirect, allowEmptyGlobalFallback, filteredDirectoryItems]);
 
   const handleSelectChoice = useCallback(
     async (choice: ComboboxChoice) => {
@@ -598,7 +602,7 @@ function ProxyUrlComboboxInner({
         return;
       }
       if (event.key === 'Tab') {
-        closeDropdown(false);
+        closeDropdown(true);
       }
     },
     [choices, closeDropdown, findNextEnabledIndex, handleSelectChoice, highlightedIndex, resolvingId]
@@ -721,8 +725,10 @@ function ProxyUrlComboboxInner({
         className={styles.listbox}
         data-testid="proxy-combobox-listbox"
       >
-        <div className={styles.groupLabel}>{t('labs.proxy_directory.combobox.quick_group')}</div>
-        {quickChoices.map((choice, index) => {
+        {quickChoices.length > 0 ? (
+          <>
+            <div className={styles.groupLabel}>{t('labs.proxy_directory.combobox.quick_group')}</div>
+            {quickChoices.map((choice, index) => {
           const isSelected =
             choice.kind === 'direct' ? value.trim() === 'direct' : value.trim() === '';
           const isHighlighted = highlightedIndex === index;
@@ -766,6 +772,8 @@ function ProxyUrlComboboxInner({
             </button>
           );
         })}
+          </>
+        ) : null}
 
         <div className={styles.groupLabel}>{t('labs.proxy_directory.combobox.directory_group')}</div>
         {itemChoices.length === 0 && !loadingList ? (

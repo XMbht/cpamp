@@ -543,4 +543,85 @@ describe('ProxyUrlCombobox and ProxyUrlComboboxSlot', () => {
     });
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it('omits the direct quick option when allowDirect is false while preserving clear and directory entries', async () => {
+    const api = createFakeApi([makeItem()]);
+    mocks.setCurrentApi(api);
+    const onChange = vi.fn();
+
+    await act(async () => {
+      renderer = create(
+        <ProxyUrlCombobox
+          value="http://us.proxy.example:8080"
+          onChange={onChange}
+          allowCredentials
+          allowEmptyGlobalFallback
+          allowDirect={false}
+        />
+      );
+    });
+
+    await act(async () => {
+      findByTestId(renderer!.root, 'proxy-combobox-trigger')!.props.onClick();
+    });
+    await flushMicrotasks();
+
+    expect(findByTestId(renderer!.root, 'proxy-combobox-option-direct')).toBeNull();
+    expect(findByTestId(renderer!.root, 'proxy-combobox-option-clear')).not.toBeNull();
+    expect(findByTestId(renderer!.root, 'proxy-combobox-option-plain-1')).not.toBeNull();
+
+    await act(async () => {
+      findByTestId(renderer!.root, 'proxy-combobox-option-clear')!.props.onClick();
+    });
+    expect(onChange).toHaveBeenCalledWith('');
+  });
+
+  it('restores focus to the trigger when Tab closes the portaled directory listbox', async () => {
+    const api = createFakeApi([makeItem()]);
+    mocks.setCurrentApi(api);
+    const triggerFocus = vi.fn();
+
+    await act(async () => {
+      renderer = create(
+        <ProxyUrlCombobox
+          value=""
+          onChange={vi.fn()}
+          allowCredentials
+          allowEmptyGlobalFallback
+        />,
+        {
+          createNodeMock: (element) => {
+            const props =
+              element.props && typeof element.props === 'object'
+                ? (element.props as Record<string, unknown>)
+                : null;
+            if (element.type === 'button' && props?.['data-testid'] === 'proxy-combobox-trigger') {
+              return {
+                focus: triggerFocus,
+                getBoundingClientRect: () => ({ top: 0, bottom: 32, left: 0, width: 200, height: 32 }),
+              };
+            }
+            return { focus: vi.fn(), contains: () => false };
+          },
+        }
+      );
+    });
+
+    await act(async () => {
+      findByTestId(renderer!.root, 'proxy-combobox-trigger')!.props.onClick();
+    });
+    await flushMicrotasks();
+
+    const searchInput = findByTestId(renderer!.root, 'proxy-combobox-search')!;
+    await act(async () => {
+      searchInput.props.onKeyDown({
+        key: 'Tab',
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      });
+    });
+
+    expect(findByTestId(renderer!.root, 'proxy-combobox-listbox')).toBeNull();
+    expect(triggerFocus).toHaveBeenCalledTimes(1);
+  });
 });

@@ -55,6 +55,7 @@ export interface ProxyUrlComboboxProps {
   disabled?: boolean;
   allowCredentials: boolean;
   allowEmptyGlobalFallback: boolean;
+  allowDirect?: boolean;
   label?: string;
   helperText?: string;
   error?: string;
