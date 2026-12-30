@@ -3164,5 +3164,51 @@
       }
     },
     "digest": "sha256:cfc790f58201968b5f0b50238d4db26f8a99ab1df800a56ba95b494dc1268db0"
+  },
+  "v1.14.15": {
+    "info": {
+      "schema_version": 1,
+      "release": {
+        "version": "v1.14.15",
+        "stage": "stable",
+        "source_commit": "5216b8df724a5a9702abffbc24de4ecd5a6b162e"
+      },
+      "content": {
+        "summary": {
+          "zh": "CPAMP v2.0.0 正式版已发布，建议尽快按升级指南迁移至 v2（1.x 有限维护期至 2027-03-30；上游 CPA 将于 2027-01-01 00:00 UTC 移除 /v0/management）。本版本新增面板内 v2 迁移指引与 v2 稳定版更新日志订阅，优化长周期账号额度详情查询性能，修复多工作空间闲置凭据误报重登及 CPA v8.1.29 状态通知入库问题，并更新维护线安装器与依赖版本。",
+          "en": "CPAMP v2.0.0 is now GA—please plan your migration using the v1 to v2 upgrade guide (1.x limited maintenance ends 2027-03-30; upstream CLIProxyAPI removes /v0/management on 2027-01-01 00:00 UTC). This 1.x maintenance release adds in-panel v2 migration guidance and v2 stable changelog notifications, speeds up quota detail reads for long-lived accounts, clears stale re-login prompts on idle workspaces, filters CPA v8.1.29 state-only notices, and updates installer defaults and dependencies."
+        },
+        "notes": {
+          "zh": "https://github.com/seakee/CPA-Manager-Plus/blob/v1.14.15/docs/release-notes/v1.14.15-zh.md",
+          "en": "https://github.com/seakee/CPA-Manager-Plus/blob/v1.14.15/docs/release-notes/v1.14.15-en.md"
+        }
+      },
+      "update": {
+        "breaking": false,
+        "migration_required": false,
+        "minimum_direct_upgrade_version": null,
+        "upgrade_guide_url": "https://github.com/seakee/CPA-Manager-Plus/releases/tag/v1.14.15"
+      },
+      "distribution": {
+        "docker": {
+          "image": "seakee/cpa-manager-plus",
+          "version_tag": "v1.14.15"
+        },
+        "native": {
+          "assets": [
+            "cpa-manager-plus_v1.14.15_darwin_amd64.tar.gz",
+            "cpa-manager-plus_v1.14.15_darwin_arm64.tar.gz",
+            "cpa-manager-plus_v1.14.15_linux_amd64.tar.gz",
+            "cpa-manager-plus_v1.14.15_linux_arm64.tar.gz",
+            "cpa-manager-plus_v1.14.15_windows_amd64.zip",
+            "cpa-manager-plus_v1.14.15_windows_arm64.zip"
+          ]
+        }
+      },
+      "compatibility": {
+        "minimum_cpa_version": "v7.3.4"
+      }
+    },
+    "digest": "sha256:d8ae8d2698515cb55673381b7d0ae43008a275089a7b60765807a71deedc6b0f"
   }
 }
