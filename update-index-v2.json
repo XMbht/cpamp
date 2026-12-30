@@ -1,25 +1,25 @@
 {
   "schema_version": 2,
-  "revision": 16,
-  "generated_at": "2026-12-29T23:38:46.765Z",
+  "revision": 17,
+  "generated_at": "2026-12-30T08:06:48.304Z",
   "channels": {
     "stable": {
-      "version": "v2.0.0",
+      "version": "v2.0.1",
       "schema_version": 2,
-      "release_info_path": "releases/download/v2.0.0/release-info.json",
-      "release_info_sha256": "sha256:cfc790f58201968b5f0b50238d4db26f8a99ab1df800a56ba95b494dc1268db0"
+      "release_info_path": "releases/download/v2.0.1/release-info.json",
+      "release_info_sha256": "sha256:67d41abaf086485775de0140491552d90d62bb800ef7a271e1d609b63013855a"
     },
     "rc": {
-      "version": "v2.0.0",
+      "version": "v2.0.1",
       "schema_version": 2,
-      "release_info_path": "releases/download/v2.0.0/release-info.json",
-      "release_info_sha256": "sha256:cfc790f58201968b5f0b50238d4db26f8a99ab1df800a56ba95b494dc1268db0"
+      "release_info_path": "releases/download/v2.0.1/release-info.json",
+      "release_info_sha256": "sha256:67d41abaf086485775de0140491552d90d62bb800ef7a271e1d609b63013855a"
     },
     "beta": {
-      "version": "v2.0.0",
+      "version": "v2.0.1",
       "schema_version": 2,
-      "release_info_path": "releases/download/v2.0.0/release-info.json",
-      "release_info_sha256": "sha256:cfc790f58201968b5f0b50238d4db26f8a99ab1df800a56ba95b494dc1268db0"
+      "release_info_path": "releases/download/v2.0.1/release-info.json",
+      "release_info_sha256": "sha256:67d41abaf086485775de0140491552d90d62bb800ef7a271e1d609b63013855a"
     }
   }
 }

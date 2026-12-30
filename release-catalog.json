@@ -3210,5 +3210,144 @@
       }
     },
     "digest": "sha256:d8ae8d2698515cb55673381b7d0ae43008a275089a7b60765807a71deedc6b0f"
+  },
+  "v2.0.1": {
+    "info": {
+      "schema_version": 2,
+      "release": {
+        "version": "v2.0.1",
+        "stage": "stable",
+        "source_commit": "e4a1e061d536f489c590aeb2306d07fee1b2feb7"
+      },
+      "content": {
+        "summary": {
+          "zh": "CPAMP v2.0.1 维护版发布：大幅优化大库额度详情查询与后台维护写锁开销，全面改进 1.x 到 v2 迁移期间的实时进度心跳、停机前大库引导与一次性容器健康检查误报，修复运行态页面状态展示、外接模式冗余请求、监控价格同步以及弹窗滚动锁与输入法按键误触发问题。",
+          "en": "CPAMP v2.0.1 maintenance release: speeds up quota detail queries on large databases and trims idle background database work, adds live progress and pre-stop large-database guidance while fixing false unhealthy worker flags during 1.x-to-v2 migration, and resolves runtime state clarity, monitoring price sync, scroll lock, and IME key handling issues.",
+          "ja": "CPAMP v2.0.1 保守リリースを公開しました。大規模データベースでのクォータ詳細表示と待機時のバックグラウンド負荷を大幅に軽減し、1.x からの移行時のリアルタイム進捗表示・停止前ガイド・一時コンテナの誤検知を改善したほか、ランタイム状態表示、料金同期、スクロールロック、IME キー処理の不具合を修正しています。"
+        },
+        "notes": {
+          "zh": "https://github.com/cpamp-hq/cpamp/blob/v2.0.1/docs/release-notes/v2.0.1-zh.md",
+          "en": "https://github.com/cpamp-hq/cpamp/blob/v2.0.1/docs/release-notes/v2.0.1-en.md",
+          "ja": "https://github.com/cpamp-hq/cpamp/blob/v2.0.1/docs/release-notes/v2.0.1-ja.md"
+        }
+      },
+      "update": {
+        "breaking": false,
+        "migration_required": false,
+        "minimum_direct_upgrade_version": "v2.0.0-beta.1",
+        "upgrade_guide_url": "https://cpamp-docs.seakee.dev/operations/update.html"
+      },
+      "distribution": {
+        "docker": {
+          "version_tag": "2.0.1",
+          "images": [
+            {
+              "role": "slim",
+              "name": "seakee/cpamp",
+              "tag": "2.0.1",
+              "digest": "sha256:64aa037c5301aad4a743f0e54da6f6e9434c1e72f6b5b2c13631af61eee958f9",
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ]
+            },
+            {
+              "role": "full",
+              "name": "seakee/cpamp",
+              "tag": "2.0.1-full",
+              "digest": "sha256:44862e7836906c664eb2946d37641301b3b3dde149a4b1fd288f08b6aff19b05",
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ]
+            },
+            {
+              "role": "slim",
+              "name": "ghcr.io/cpamp-hq/cpamp",
+              "tag": "2.0.1",
+              "digest": "sha256:64aa037c5301aad4a743f0e54da6f6e9434c1e72f6b5b2c13631af61eee958f9",
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ]
+            },
+            {
+              "role": "full",
+              "name": "ghcr.io/cpamp-hq/cpamp",
+              "tag": "2.0.1-full",
+              "digest": "sha256:44862e7836906c664eb2946d37641301b3b3dde149a4b1fd288f08b6aff19b05",
+              "platforms": [
+                "linux/amd64",
+                "linux/arm64"
+              ]
+            }
+          ]
+        },
+        "native": {
+          "assets": [
+            "cpamp-native-v2_v2.0.1_linux_amd64.tar.gz",
+            "cpamp-native-v2_v2.0.1_linux_arm64.tar.gz",
+            "cpamp-native-v2_v2.0.1_darwin_amd64.tar.gz",
+            "cpamp-native-v2_v2.0.1_darwin_arm64.tar.gz",
+            "cpamp-native-v2_v2.0.1_windows_amd64.zip",
+            "cpamp-native-v2_v2.0.1_windows_arm64.zip"
+          ]
+        },
+        "compose": {
+          "filename": "docker-compose.v2-embedded.yml",
+          "sha256": "sha256:8dd2cdf1122a4501c18223f50341ae9d637aa0d2ddc8803323b2272693aabec3"
+        },
+        "slot": {
+          "assets": [
+            {
+              "name": "cpamp-slot_v2.0.1_linux_amd64.tar.gz",
+              "platform": "linux/amd64",
+              "sha256": "sha256:ab0736a4cf0b8a6751d1fe9a826bff1f55a671876a7263f0ff25ee8e38e03af1",
+              "size": 31094310,
+              "min_base_epoch": 1,
+              "schema_generation": 1
+            },
+            {
+              "name": "cpamp-slot_v2.0.1_linux_arm64.tar.gz",
+              "platform": "linux/arm64",
+              "sha256": "sha256:8bfdfbec2dae3b3e0446c3fe02138ec17452abe030ab84527ad2e5f6d23530e0",
+              "size": 28687801,
+              "min_base_epoch": 1,
+              "schema_generation": 1
+            }
+          ]
+        }
+      },
+      "compatibility": {
+        "minimum_cpa_version": "v8.1.29"
+      },
+      "supported_modes": [
+        "docker",
+        "native",
+        "panel-only"
+      ],
+      "supported_platforms": {
+        "docker": [
+          "linux/amd64",
+          "linux/arm64"
+        ],
+        "native": [
+          "linux/amd64",
+          "linux/arm64",
+          "darwin/amd64",
+          "darwin/arm64",
+          "windows/amd64",
+          "windows/arm64"
+        ]
+      },
+      "pairing": {
+        "filename": "embedded-release-pairing.json",
+        "source_commit": "e4a1e061d536f489c590aeb2306d07fee1b2feb7",
+        "fullweb_manifest_sha256": "sha256:a8dd4fbd57c6b9c910b021bc6219f7d4d623a2576d5ff5b7e319fe57b72ef01f",
+        "api_contract_sha256": "sha256:3c58e25f608451675f2ab7c68f5dcfcc410680e0d4fcf355de9352d442cbd8d5",
+        "compose_sha256": "sha256:8dd2cdf1122a4501c18223f50341ae9d637aa0d2ddc8803323b2272693aabec3"
+      }
+    },
+    "digest": "sha256:67d41abaf086485775de0140491552d90d62bb800ef7a271e1d609b63013855a"
   }
 }
