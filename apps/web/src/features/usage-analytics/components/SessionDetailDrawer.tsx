@@ -621,12 +621,14 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                           <span>{t('usage_analytics.sessions_requests')}</span>
                           <span>{t('usage_analytics.sessions_cost')}</span>
                         </div>
-                        {page.nodes.map(node => {
+                        {(() => {
+                          const nodeByRef = new Map(page.nodes.map(item => [item.ref, item]));
+                          return page.nodes.map(node => {
                           const isRoot = node.depth === 0;
                           const indentLevel = Math.min(Math.max(0, node.depth), 5);
                           const isBranch = node.inclusive.requests > node.own.requests;
                           const nodeCache = rate(node.inclusive.cache_hit_rate);
-                          const parent = page.nodes.find(item => item.ref === node.parent_ref);
+                          const parent = node.parent_ref ? nodeByRef.get(node.parent_ref) : undefined;
                           const showParentHint = Boolean(node.parent_ref && (!parent || node.depth > 5));
                           const nodeShare =
                             hasChildren
@@ -715,7 +717,8 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                               </div>
                             </div>
                           );
-                        })}
+                        });
+                        })()}
                       </div>
                     );
                   })()}

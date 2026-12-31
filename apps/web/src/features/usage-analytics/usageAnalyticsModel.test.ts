@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { hasUsageAnalyticsCsvExportData } from './model/csvExport';
 import type {
   MonitoringAnalyticsApiKeyStatRow,
   MonitoringAnalyticsResponse,
@@ -4396,5 +4397,111 @@ describe('usage analytics bounds, cube server key filters, and rhythm cell parit
       value: 10,
       point: { weekday: 1, hour: 2, requestCount: 10 },
     });
+  });
+
+  it('keeps hasUsageAnalyticsCsvExportData strictly aligned with buildUsageAnalyticsCsvExport edge cases', () => {
+    const baseInput = {
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: [],
+    };
+    const zeroTokenPricedRow = {
+      id: 'm:zero',
+      dimension: 'model' as const,
+      rawKey: 'zero-tok',
+      label: 'zero-tok',
+      filterValue: 'zero-tok',
+      calls: 3,
+      failedCalls: 0,
+      successRate: 100,
+      totalTokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      cacheHitRate: 0,
+      costUsd: 0.01,
+      costUsdRaw: 0.01,
+      pricedCalls: 3,
+      pricedTotalTokens: 0,
+      isCompletePricing: true,
+      avgLatencyMs: 100,
+      avgTtftMs: null,
+      avgTps: null,
+      blendedCostPer1M: null,
+      sparkline: [],
+      sparklineByMetric: { cost: [], tokens: [], requests: [] },
+      share: 100,
+      related: [],
+      cacheSavingsUsd: 0,
+      cacheSavingsRate: 0,
+    };
+
+    const cases = [
+      {
+        name: 'efficiency row with pricedCalls>0 but pricedTotalTokens=0',
+        input: {
+          ...baseInput,
+          activeTab: 'efficiency' as const,
+          cubeModelRows: [zeroTokenPricedRow],
+          efficiencyDimension: 'models' as const,
+          efficiencyIncludePartial: false,
+        },
+        want: false,
+      },
+      {
+        name: 'stability with bucket failures only (no failure_groups or substitution_pairs)',
+        input: {
+          ...baseInput,
+          activeTab: 'stability' as const,
+          telemetry: {
+            dimension: 'model' as const,
+            granularity: 'hour' as const,
+            buckets: [{ bucket_ms: 1, calls: 5, failed_calls: 2, ttft: { samples: 0, min: null, avg: null, p50: null, p95: null, p99: null, max: null }, latency: { samples: 0, min: null, avg: null, p50: null, p95: null, p99: null, max: null }, tps: { samples: 0, min: null, avg: null, p50: null, p95: null, p99: null, max: null } }],
+            by_dimension: [],
+            model_provider_matrix: [],
+            failure_groups: [],
+            substitution_pairs: [],
+            overall: { calls: 5, failed_calls: 2, ttft: { samples: 0, min: null, avg: null, p50: null, p95: null, p99: null, max: null }, latency: { samples: 0, min: null, avg: null, p50: null, p95: null, p99: null, max: null }, tps: { samples: 0, min: null, avg: null, p50: null, p95: null, p99: null, max: null } },
+            coverage: { total_requests: 5, ttft_samples: 0, latency_samples: 0, tps_samples: 0 },
+          },
+        },
+        want: false,
+      },
+      {
+        name: 'rhythm with only zero-request heatmap cells',
+        input: {
+          ...baseInput,
+          activeTab: 'rhythm' as const,
+          heatmap: [
+            {
+              weekday: 1,
+              hour: 0,
+              requestCount: 0,
+              successCount: 0,
+              failureCount: 0,
+              failureRate: 0,
+              totalTokens: 0,
+              estimatedCost: 0,
+              inRange: true,
+              beforeStorage: false,
+              pricedCalls: 0,
+            },
+          ],
+        },
+        want: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      const preflight = hasUsageAnalyticsCsvExportData(tc.input as never);
+      const built = Boolean(buildUsageAnalyticsCsvExport(tc.input as never));
+      expect(preflight, tc.name).toBe(tc.want);
+      expect(built, tc.name).toBe(preflight);
+    }
   });
 });

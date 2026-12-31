@@ -1177,6 +1177,41 @@ export function computeTrendSeries(
     }
   >();
 
+  const buildApiKeyGroup = (raw: string) => {
+    const selectable = getSelectableApiKeyHash(raw);
+    const label = resolveUsageApiKeyLabel(raw, options.apiKeyDisplayMap);
+    return {
+      id: selectable ? `apiKey:${selectable}` : 'apiKey:unknown',
+      label: label === '-' ? 'Unknown' : label,
+      filterValue: selectable,
+    };
+  };
+  const emptyApiKeyGroup =
+    groupBy === 'apiKey'
+      ? buildApiKeyGroup('')
+      : { id: 'apiKey:unknown', label: 'Unknown', filterValue: '' };
+  const precomputedApiKeyGroups =
+    groupBy === 'apiKey'
+      ? dims.api_keys.map((raw) => buildApiKeyGroup(String(raw ?? '').trim()))
+      : [];
+
+  const buildCredentialGroup = (raw: string) => {
+    const resolved = resolveCredentialMetadata(raw, options.credentialDisplayContext);
+    return {
+      id: raw ? `credential:${raw}` : 'credential:unknown',
+      label: resolved.label,
+      filterValue: raw,
+    };
+  };
+  const emptyCredentialGroup =
+    groupBy === 'credential'
+      ? buildCredentialGroup('')
+      : { id: 'credential:unknown', label: 'Unknown', filterValue: '' };
+  const precomputedCredentialGroups =
+    groupBy === 'credential'
+      ? dims.credentials.map((raw) => buildCredentialGroup(String(raw ?? '').trim()))
+      : [];
+
   const resolveGroup = (
     row: number[]
   ): { id: string; label: string; filterValue: string } => {
@@ -1198,22 +1233,9 @@ export function computeTrendSeries(
       };
     }
     if (groupBy === 'apiKey') {
-      const raw = readDim(dims.api_keys, num(row, CUBE_COL.API_KEY_IDX));
-      const selectable = getSelectableApiKeyHash(raw);
-      const label = resolveUsageApiKeyLabel(raw, options.apiKeyDisplayMap);
-      return {
-        id: selectable ? `apiKey:${selectable}` : 'apiKey:unknown',
-        label: label === '-' ? 'Unknown' : label,
-        filterValue: selectable,
-      };
+      return precomputedApiKeyGroups[num(row, CUBE_COL.API_KEY_IDX)] ?? emptyApiKeyGroup;
     }
-    const raw = readDim(dims.credentials, num(row, CUBE_COL.CREDENTIAL_IDX));
-    const resolved = resolveCredentialMetadata(raw, options.credentialDisplayContext);
-    return {
-      id: raw ? `credential:${raw}` : 'credential:unknown',
-      label: resolved.label,
-      filterValue: raw,
-    };
+    return precomputedCredentialGroups[num(row, CUBE_COL.CREDENTIAL_IDX)] ?? emptyCredentialGroup;
   };
 
   for (const row of rows) {
@@ -1667,18 +1689,36 @@ export function computeEntityRankings(
     }
   };
 
+  const buildResolvedApiKey = (rawApiKey: string) => {
+    const selectableHash = getSelectableApiKeyHash(rawApiKey);
+    const apiKeyInfo = selectableHash ? apiKeyDisplayMap?.get(selectableHash) : undefined;
+    const apiKeyLabel = resolveUsageApiKeyLabel(rawApiKey, apiKeyDisplayMap);
+    return { rawApiKey, selectableHash, apiKeyInfo, apiKeyLabel };
+  };
+  const emptyResolvedApiKey = buildResolvedApiKey('');
+  const resolvedApiKeysByIdx = dims.api_keys.map((raw) =>
+    buildResolvedApiKey(String(raw ?? '').trim())
+  );
+
+  const buildResolvedCred = (rawCred: string) => ({
+    rawCred,
+    credMeta: resolveCredentialMetadata(rawCred, credentialDisplayContext),
+  });
+  const emptyResolvedCred = buildResolvedCred('');
+  const resolvedCredsByIdx = dims.credentials.map((raw) =>
+    buildResolvedCred(String(raw ?? '').trim())
+  );
+
   for (const row of rows) {
     const rawModel = readDim(dims.models, num(row, CUBE_COL.MODEL_IDX));
     const modelLabel = rawModel || 'Unknown';
     const rawProvider = readDim(dims.providers, num(row, CUBE_COL.PROVIDER_IDX));
     const providerCanonical = rawProvider ? rawProvider.toLowerCase() : '';
     const providerLabel = rawProvider || 'Unknown';
-    const rawApiKey = readDim(dims.api_keys, num(row, CUBE_COL.API_KEY_IDX));
-    const selectableHash = getSelectableApiKeyHash(rawApiKey);
-    const apiKeyInfo = selectableHash ? apiKeyDisplayMap?.get(selectableHash) : undefined;
-    const apiKeyLabel = resolveUsageApiKeyLabel(rawApiKey, apiKeyDisplayMap);
-    const rawCred = readDim(dims.credentials, num(row, CUBE_COL.CREDENTIAL_IDX));
-    const credMeta = resolveCredentialMetadata(rawCred, credentialDisplayContext);
+    const { rawApiKey, selectableHash, apiKeyInfo, apiKeyLabel } =
+      resolvedApiKeysByIdx[num(row, CUBE_COL.API_KEY_IDX)] ?? emptyResolvedApiKey;
+    const { rawCred, credMeta } =
+      resolvedCredsByIdx[num(row, CUBE_COL.CREDENTIAL_IDX)] ?? emptyResolvedCred;
 
     accumulate(
       modelMap,
@@ -2077,12 +2117,22 @@ export function computeKeyModelComposition(
 
   const pairAcc = new Map<string, MatrixMetricsAcc>();
 
+  const buildCompKey = (rawKey: string) => {
+    const selectableHash = getSelectableApiKeyHash(rawKey);
+    return {
+      rawKey,
+      selectableHash,
+      keyId: selectableHash || 'unknown-client-api-key',
+      keyLabel: resolveUsageApiKeyLabel(rawKey, apiKeyDisplayMap),
+    };
+  };
+  const emptyCompKey = buildCompKey('');
+  const compKeysByIdx = dims.api_keys.map((raw) => buildCompKey(String(raw ?? '').trim()));
+
   let grandPricedCalls = 0;
   for (const row of rows) {
-    const rawKey = readDim(dims.api_keys, num(row, CUBE_COL.API_KEY_IDX));
-    const selectableHash = getSelectableApiKeyHash(rawKey);
-    const keyId = selectableHash || 'unknown-client-api-key';
-    const keyLabel = resolveUsageApiKeyLabel(rawKey, apiKeyDisplayMap);
+    const { rawKey, selectableHash, keyId, keyLabel } =
+      compKeysByIdx[num(row, CUBE_COL.API_KEY_IDX)] ?? emptyCompKey;
     const rawModel = readDim(dims.models, num(row, CUBE_COL.MODEL_IDX));
     const modelId = rawModel || 'unknown';
     const modelLabel = rawModel || 'Unknown';
@@ -2343,11 +2393,21 @@ export function computeSankeyFlow(
   const modelWeights = new Map<string, { id: string; label: string; rawKey: string; filterValue: string; value: number }>();
   const providerWeights = new Map<string, { id: string; label: string; rawKey: string; filterValue: string; value: number }>();
 
-  const rowRefs = rows.map((row) => {
-    const rawKey = readDim(dims.api_keys, num(row, CUBE_COL.API_KEY_IDX));
+  const buildSankeyKey = (rawKey: string) => {
     const selectableHash = getSelectableApiKeyHash(rawKey);
-    const keyId = selectableHash || 'unknown-client-api-key';
-    const keyLabel = resolveUsageApiKeyLabel(rawKey, apiKeyDisplayMap);
+    return {
+      rawKey,
+      selectableHash,
+      keyId: selectableHash || 'unknown-client-api-key',
+      keyLabel: resolveUsageApiKeyLabel(rawKey, apiKeyDisplayMap),
+    };
+  };
+  const emptySankeyKey = buildSankeyKey('');
+  const sankeyKeysByIdx = dims.api_keys.map((raw) => buildSankeyKey(String(raw ?? '').trim()));
+
+  const rowRefs = rows.map((row) => {
+    const { rawKey, selectableHash, keyId, keyLabel } =
+      sankeyKeysByIdx[num(row, CUBE_COL.API_KEY_IDX)] ?? emptySankeyKey;
 
     const rawModel = readDim(dims.models, num(row, CUBE_COL.MODEL_IDX));
     const modelId = rawModel || 'unknown';

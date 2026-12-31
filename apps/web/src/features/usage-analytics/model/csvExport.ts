@@ -670,6 +670,81 @@ const serializeStabilityCsv = (
   };
 };
 
+export const hasUsageAnalyticsCsvExportData = ({
+  activeTab,
+  timeline,
+  modelRows,
+  apiKeyRows,
+  credentialRows,
+  providerRows,
+  heatmap,
+  cubeApiKeyRows = [],
+  cubeModelRows = [],
+  cubeProviderRows = [],
+  cubeCredentialRows = [],
+  cubeTrend = null,
+  telemetry = null,
+  telemetryTableView = 'cross_provider',
+  insightsFocusDimension = 'apiKeys',
+  efficiencyDimension = 'models',
+  efficiencyIncludePartial = false,
+}: Omit<UsageAnalyticsCsvExportInput, 'pricingUnavailable' | 'timeRange'>): boolean => {
+  const canonicalTab = resolveCanonicalAnalyticsTab(activeTab);
+  if (canonicalTab === 'insights') {
+    if (insightsFocusDimension === 'models' && cubeModelRows.length > 0) return true;
+    if (insightsFocusDimension === 'providers' && cubeProviderRows.length > 0) return true;
+    if (insightsFocusDimension === 'credentials' && cubeCredentialRows.length > 0) return true;
+    return (
+      cubeApiKeyRows.length > 0 ||
+      cubeModelRows.length > 0 ||
+      cubeProviderRows.length > 0 ||
+      apiKeyRows.length > 0 ||
+      modelRows.length > 0 ||
+      providerRows.length > 0 ||
+      credentialRows.length > 0 ||
+      timeline.length > 0
+    );
+  }
+  if (canonicalTab === 'efficiency') {
+    const sourceRows =
+      efficiencyDimension === 'providers'
+        ? cubeProviderRows
+        : efficiencyDimension === 'apiKeys'
+          ? cubeApiKeyRows
+          : efficiencyDimension === 'credentials'
+            ? cubeCredentialRows
+            : cubeModelRows;
+    return sourceRows.some(
+      (row) =>
+        row.pricedCalls > 0 &&
+        row.pricedTotalTokens > 0 &&
+        (efficiencyIncludePartial || row.isCompletePricing)
+    );
+  }
+  if (canonicalTab === 'performance') {
+    if (
+      telemetry &&
+      (telemetry.model_provider_matrix.length > 0 || telemetry.by_dimension.length > 0)
+    ) {
+      return telemetryTableView === 'cross_provider'
+        ? telemetry.model_provider_matrix.length > 0 || telemetry.by_dimension.length > 0
+        : telemetry.by_dimension.length > 0 || telemetry.model_provider_matrix.length > 0;
+    }
+    if (cubeTrend && cubeTrend.buckets.length > 0 && cubeTrend.series.length > 0) {
+      return true;
+    }
+    return timeline.length > 0;
+  }
+  if (canonicalTab === 'stability') {
+    if (!telemetry) return false;
+    return telemetry.failure_groups.length > 0 || telemetry.substitution_pairs.length > 0;
+  }
+  if (canonicalTab === 'rhythm') {
+    return heatmap.some((point) => point.requestCount > 0);
+  }
+  return false;
+};
+
 export const buildUsageAnalyticsCsvExport = ({
   activeTab,
   timeline,

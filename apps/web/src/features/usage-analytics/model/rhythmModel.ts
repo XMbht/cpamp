@@ -301,17 +301,51 @@ export const resolveZonedBucketInfo = (
   formatter: Intl.DateTimeFormat
 ): ZonedBucketInfo => {
   const parts = formatter.formatToParts(new Date(bucketMs));
-  const yearStr = parts.find((p) => p.type === 'year')?.value ?? '1970';
-  const monthStr = parts.find((p) => p.type === 'month')?.value ?? '01';
-  const dayStr = parts.find((p) => p.type === 'day')?.value ?? '01';
-  const weekdayShort = parts.find((p) => p.type === 'weekday')?.value ?? 'Sun';
-  const hourRaw = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
-  const minuteRaw = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
-  const secondRaw = Number(parts.find((p) => p.type === 'second')?.value ?? '0');
+  let yearStr = '1970';
+  let monthStr = '01';
+  let dayStr = '01';
+  let weekdayShort = 'Sun';
+  let hourStr = '0';
+  let minuteStr = '0';
+  let secondStr = '0';
+  let tzOffsetRaw = 'UTC';
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+    switch (part.type) {
+      case 'year':
+        yearStr = part.value;
+        break;
+      case 'month':
+        monthStr = part.value;
+        break;
+      case 'day':
+        dayStr = part.value;
+        break;
+      case 'weekday':
+        weekdayShort = part.value;
+        break;
+      case 'hour':
+        hourStr = part.value;
+        break;
+      case 'minute':
+        minuteStr = part.value;
+        break;
+      case 'second':
+        secondStr = part.value;
+        break;
+      case 'timeZoneName':
+        tzOffsetRaw = part.value;
+        break;
+      default:
+        break;
+    }
+  }
+  const hourRaw = Number(hourStr);
+  const minuteRaw = Number(minuteStr);
+  const secondRaw = Number(secondStr);
   const hour = Number.isFinite(hourRaw) ? hourRaw % 24 : 0;
   const minute = Number.isFinite(minuteRaw) ? minuteRaw : 0;
   const second = Number.isFinite(secondRaw) ? secondRaw : 0;
-  const tzOffsetRaw = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'UTC';
   const tzOffset = tzOffsetRaw.replace(/^GMT/, 'UTC') || 'UTC';
   return {
     year: Number(yearStr),
@@ -656,7 +690,13 @@ export function computeRhythmDateGrid(
   rows: number[][],
   options: RhythmComputeOptions
 ): RhythmDateGridResult {
-  const coaxial = computeRhythmCoaxialTimeline(rows, options);
+  return computeRhythmDateGridFromCoaxial(computeRhythmCoaxialTimeline(rows, options), options);
+}
+
+export function computeRhythmDateGridFromCoaxial(
+  coaxial: RhythmCoaxialBucket[],
+  options: RhythmComputeOptions
+): RhythmDateGridResult {
   const baseHours = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}:00`);
 
   if (options.granularity !== 'hour') {
@@ -851,7 +891,21 @@ export function computeRhythmWeekdayHourExtended(
   if (options.granularity !== 'hour') {
     return [];
   }
-  const coaxial = computeRhythmCoaxialTimeline(rows, options);
+  return computeRhythmWeekdayHourFromCoaxial(
+    rows,
+    computeRhythmCoaxialTimeline(rows, options),
+    options
+  );
+}
+
+export function computeRhythmWeekdayHourFromCoaxial(
+  rows: number[][],
+  coaxial: RhythmCoaxialBucket[],
+  options: RhythmComputeOptions
+): RhythmWeekdayHourCell[] {
+  if (options.granularity !== 'hour') {
+    return [];
+  }
   const pricingUnavailable = Boolean(options.pricingUnavailable);
   const tokenScope = options.tokenScope ?? 'all';
   // Reuse the shared resolved bucket contract (bucketMs -> resolved weekday/hour from event interval start)

@@ -1,4 +1,5 @@
 import type { ECElementEvent } from 'echarts/core';
+import { useMemo } from 'react';
 import { useThemeStore } from '@/stores';
 import { getDataPalette, hexToRgba } from '@/utils/dataPalette';
 import { USAGE_METRICS, formatMetricValue } from '../model/filters';
@@ -96,7 +97,7 @@ export const getUsageChartTheme = (resolvedTheme: 'light' | 'dark'): UsageChartT
 
 export const useUsageChartTheme = () => {
   const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
-  return getUsageChartTheme(resolvedTheme);
+  return useMemo(() => getUsageChartTheme(resolvedTheme), [resolvedTheme]);
 };
 
 export const appendHexAlpha = (color: string, alphaHex: string) =>

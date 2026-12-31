@@ -1,9 +1,12 @@
+import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { EChartsView } from '@/components/charts/EChartsView';
 import type { AnalyticsSessionDetailResponse } from '@/services/api/usageService';
 import { formatCompactNumber } from '@/utils/usage';
 import { compactMoney, rate } from '../model/sessionFormat';
 import { escapeHtml, getTooltipOption, tooltipHtml, tooltipRowHtml, useUsageChartTheme } from './chartTheme';
+
+const SESSION_TIMELINE_CHART_STYLE = { width: '100%', height: 204 } as const;
 
 export function SessionTimelineChart({
   items,
@@ -18,8 +21,9 @@ export function SessionTimelineChart({
 }) {
   const { t, i18n } = useTranslation();
   const theme = useUsageChartTheme();
-  const date = (value: number) =>
-    new Date(value).toLocaleString(i18n.language, {
+
+  const option = useMemo(() => {
+    const dateFormatter = new Intl.DateTimeFormat(i18n.language, {
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -30,39 +34,39 @@ export function SessionTimelineChart({
       hourCycle: 'h23',
     });
 
-  const from = items[0]?.from_ms ?? firstMS;
-  const to = Math.max(from, items[items.length - 1]?.to_ms ?? lastMS);
-  const maxBucketSpan = items.reduce((max, item) => Math.max(max, Math.max(1000, item.to_ms - item.from_ms)), 1000);
-  const isDailyBucket = bucketMS === 0 || (bucketMS === undefined && maxBucketSpan >= 20 * 3_600_000);
-  const isSubMinuteBucket = !isDailyBucket && (bucketMS ?? maxBucketSpan) <= 60_000;
-  const padding = Math.max(Math.round(maxBucketSpan * 0.45), Math.round((to - from) * 0.05), 1000);
-  const crossesDay = new Date(from).toDateString() !== new Date(to).toDateString();
+    const from = items[0]?.from_ms ?? firstMS;
+    const to = Math.max(from, items[items.length - 1]?.to_ms ?? lastMS);
+    const maxBucketSpan = items.reduce((max, item) => Math.max(max, Math.max(1000, item.to_ms - item.from_ms)), 1000);
+    const isDailyBucket = bucketMS === 0 || (bucketMS === undefined && maxBucketSpan >= 20 * 3_600_000);
+    const isSubMinuteBucket = !isDailyBucket && (bucketMS ?? maxBucketSpan) <= 60_000;
+    const padding = Math.max(Math.round(maxBucketSpan * 0.45), Math.round((to - from) * 0.05), 1000);
+    const crossesDay = new Date(from).toDateString() !== new Date(to).toDateString();
 
-  const tickTime = new Intl.DateTimeFormat(i18n.language, {
-    hour: '2-digit',
-    minute: '2-digit',
-    ...(isSubMinuteBucket ? { second: '2-digit' } : {}),
-    hourCycle: 'h23',
-  });
-  const tickDay = new Intl.DateTimeFormat(i18n.language, { month: '2-digit', day: '2-digit' });
+    const tickTime = new Intl.DateTimeFormat(i18n.language, {
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(isSubMinuteBucket ? { second: '2-digit' } : {}),
+      hourCycle: 'h23',
+    });
+    const tickDay = new Intl.DateTimeFormat(i18n.language, { month: '2-digit', day: '2-digit' });
 
-  const hasFailures = items.some(item => item.metrics.failed_requests > 0);
-  const successData = items.map(item => {
-    const center = Math.round((item.from_ms + item.to_ms) / 2);
-    const okCount = Math.max(0, item.metrics.requests - item.metrics.failed_requests);
+    const hasFailures = items.some(item => item.metrics.failed_requests > 0);
+    const successData = items.map(item => {
+      const center = Math.round((item.from_ms + item.to_ms) / 2);
+      const okCount = Math.max(0, item.metrics.requests - item.metrics.failed_requests);
+      return {
+        value: [center, okCount],
+        itemStyle: {
+          borderRadius: item.metrics.failed_requests > 0 ? [0, 0, 0, 0] : [4, 4, 0, 0],
+        },
+      };
+    });
+    const failedData = items.map(item => [
+      Math.round((item.from_ms + item.to_ms) / 2),
+      item.metrics.failed_requests,
+    ]);
+
     return {
-      value: [center, okCount],
-      itemStyle: {
-        borderRadius: item.metrics.failed_requests > 0 ? [0, 0, 0, 0] : [4, 4, 0, 0],
-      },
-    };
-  });
-  const failedData = items.map(item => [
-    Math.round((item.from_ms + item.to_ms) / 2),
-    item.metrics.failed_requests,
-  ]);
-
-  const option = {
     // Cached timeline visits should paint their final bars without replaying the entrance.
     animation: false,
     grid: { left: 42, right: 16, top: hasFailures ? 26 : 14, bottom: crossesDay && !isDailyBucket ? 42 : 32 },
@@ -105,7 +109,7 @@ export function SessionTimelineChart({
         return tooltipHtml(
           theme,
           rows,
-          escapeHtml(`${date(item.from_ms)} – ${date(item.to_ms)}`)
+          escapeHtml(`${dateFormatter.format(item.from_ms)} – ${dateFormatter.format(item.to_ms)}`)
         );
       },
     },
@@ -160,13 +164,14 @@ export function SessionTimelineChart({
           ]
         : []),
     ],
-  };
+    };
+  }, [bucketMS, firstMS, i18n.language, items, lastMS, t, theme]);
 
   return (
     <EChartsView
       option={option}
       ariaLabel={t('usage_analytics.sessions_section_timeline')}
-      style={{ width: '100%', height: 204 }}
+      style={SESSION_TIMELINE_CHART_STYLE}
     />
   );
 }

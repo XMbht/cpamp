@@ -67,8 +67,8 @@ import {
 } from '../model/filters';
 import {
   computeRhythmCoaxialTimeline,
-  computeRhythmDateGrid,
-  computeRhythmWeekdayHourExtended,
+  computeRhythmDateGridFromCoaxial,
+  computeRhythmWeekdayHourFromCoaxial,
   type RhythmCoaxialBucket,
   type RhythmDateGridResult,
   type RhythmWeekdayHourCell,
@@ -1173,48 +1173,63 @@ export function useUsageAnalytics(
     ]
   );
 
-  const latencyTrendSeries = useMemo(
-    () =>
-      computeTrendSeries(
-        filteredCubeRows,
-        cubeData?.dims ?? EMPTY_CUBE_DIMS,
-        'latency',
-        displayState.groupBy,
-        6,
-        displayState.compare ? cubeData?.comparison?.series : null,
-        {
-          granularity: cubeData?.window.granularity ?? resolvedGranularity,
-          windowFromMs: cubeData?.window.from_ms ?? bounds?.fromMs,
-          windowToMs: cubeData?.window.to_ms ?? bounds?.toMs,
-          timezone: cubeData?.window.timezone || browserTimeZone || undefined,
-          isFiltered: isCubeDimensionFiltered,
-          apiKeyDisplayMap,
-          credentialDisplayContext,
-          totalLabel,
-          otherLabel,
-        }
-      ),
-    [
-      apiKeyDisplayMap,
-      bounds?.fromMs,
-      browserTimeZone,
-      bounds?.toMs,
-      credentialDisplayContext,
-      cubeData?.comparison?.series,
-      cubeData?.dims,
-      cubeData?.window.from_ms,
-      cubeData?.window.granularity,
-      cubeData?.window.to_ms,
-      cubeData?.window.timezone,
-      displayState.compare,
-      displayState.groupBy,
+  const isPerformanceTabActive = activeTabState === 'performance';
+  const isInsightsTabActive = activeTabState === 'insights';
+  const isRhythmTabActive = activeTabState === 'rhythm';
+
+  const latencyTrendSeries = useMemo(() => {
+    if (!isPerformanceTabActive) {
+      return {
+        buckets: [],
+        bucketLabels: [],
+        granularity: cubeData?.window.granularity ?? resolvedGranularity,
+        metric: 'latency' as const,
+        groupBy: displayState.groupBy,
+        series: [],
+        availableGroups: [],
+        comparisonValues: null,
+      };
+    }
+    return computeTrendSeries(
       filteredCubeRows,
-      isCubeDimensionFiltered,
-      otherLabel,
-      resolvedGranularity,
-      totalLabel,
-    ]
-  );
+      cubeData?.dims ?? EMPTY_CUBE_DIMS,
+      'latency',
+      displayState.groupBy,
+      6,
+      displayState.compare ? cubeData?.comparison?.series : null,
+      {
+        granularity: cubeData?.window.granularity ?? resolvedGranularity,
+        windowFromMs: cubeData?.window.from_ms ?? bounds?.fromMs,
+        windowToMs: cubeData?.window.to_ms ?? bounds?.toMs,
+        timezone: cubeData?.window.timezone || browserTimeZone || undefined,
+        isFiltered: isCubeDimensionFiltered,
+        apiKeyDisplayMap,
+        credentialDisplayContext,
+        totalLabel,
+        otherLabel,
+      }
+    );
+  }, [
+    apiKeyDisplayMap,
+    bounds?.fromMs,
+    browserTimeZone,
+    bounds?.toMs,
+    credentialDisplayContext,
+    cubeData?.comparison?.series,
+    cubeData?.dims,
+    cubeData?.window.from_ms,
+    cubeData?.window.granularity,
+    cubeData?.window.to_ms,
+    cubeData?.window.timezone,
+    displayState.compare,
+    displayState.groupBy,
+    filteredCubeRows,
+    isCubeDimensionFiltered,
+    isPerformanceTabActive,
+    otherLabel,
+    resolvedGranularity,
+    totalLabel,
+  ]);
 
   const rankings = useMemo(
     () =>
@@ -1354,48 +1369,67 @@ export function useUsageAnalytics(
     rankings,
   ]);
 
-  const keyModelComposition = useMemo(
-    () =>
-      computeKeyModelComposition(
-        modelCandidateRows,
-        cubeData?.dims ?? EMPTY_CUBE_DIMS,
-        8,
-        6,
-        apiKeyDisplayMap,
-        otherLabel,
-        headlineMetrics.pricingUnavailable,
-        displayState.anatomyScope
-      ),
-    [
-      apiKeyDisplayMap,
-      cubeData?.dims,
-      displayState.anatomyScope,
-      headlineMetrics.pricingUnavailable,
+  const keyModelComposition = useMemo(() => {
+    if (!isInsightsTabActive) {
+      return {
+        matrixBasis: headlineMetrics.pricingUnavailable ? ('calls' as const) : ('cost' as const),
+        keys: [],
+        models: [],
+        cells: {},
+        series: [],
+      };
+    }
+    return computeKeyModelComposition(
       modelCandidateRows,
-      otherLabel,
-    ]
-  );
-
-  const sankeyFlow = useMemo(
-    () =>
-      computeSankeyFlow(
-        sankeyCandidateRows,
-        cubeData?.dims ?? EMPTY_CUBE_DIMS,
-        effectiveMetric,
-        8,
-        apiKeyDisplayMap,
-        otherLabel,
-        displayState.anatomyScope
-      ),
-    [
+      cubeData?.dims ?? EMPTY_CUBE_DIMS,
+      8,
+      6,
       apiKeyDisplayMap,
-      cubeData?.dims,
-      displayState.anatomyScope,
-      effectiveMetric,
       otherLabel,
+      headlineMetrics.pricingUnavailable,
+      displayState.anatomyScope
+    );
+  }, [
+    apiKeyDisplayMap,
+    cubeData?.dims,
+    displayState.anatomyScope,
+    headlineMetrics.pricingUnavailable,
+    isInsightsTabActive,
+    modelCandidateRows,
+    otherLabel,
+  ]);
+
+  const sankeyFlow = useMemo(() => {
+    if (!isInsightsTabActive) {
+      return {
+        flowMetric: (effectiveMetric === 'tokens'
+          ? 'tokens'
+          : effectiveMetric === 'calls'
+            ? 'calls'
+            : 'cost') as 'cost' | 'tokens' | 'calls',
+        totalValue: 0,
+        nodes: [],
+        links: [],
+      };
+    }
+    return computeSankeyFlow(
       sankeyCandidateRows,
-    ]
-  );
+      cubeData?.dims ?? EMPTY_CUBE_DIMS,
+      effectiveMetric,
+      8,
+      apiKeyDisplayMap,
+      otherLabel,
+      displayState.anatomyScope
+    );
+  }, [
+    apiKeyDisplayMap,
+    cubeData?.dims,
+    displayState.anatomyScope,
+    effectiveMetric,
+    isInsightsTabActive,
+    otherLabel,
+    sankeyCandidateRows,
+  ]);
   const facetOptions = useMemo(
     () => extractFacetOptions(cubeData, apiKeyDisplayMap, credentialDisplayContext),
     [apiKeyDisplayMap, credentialDisplayContext, cubeData]
@@ -1768,19 +1802,26 @@ export function useUsageAnalytics(
 
   const rhythmCoaxialBuckets = useMemo(
     () =>
-      rhythmCubeLoaded ? computeRhythmCoaxialTimeline(filteredCubeRows, rhythmOptions) : [],
-    [filteredCubeRows, rhythmCubeLoaded, rhythmOptions]
+      isRhythmTabActive && rhythmCubeLoaded
+        ? computeRhythmCoaxialTimeline(filteredCubeRows, rhythmOptions)
+        : [],
+    [filteredCubeRows, isRhythmTabActive, rhythmCubeLoaded, rhythmOptions]
   );
 
   const rhythmDateGrid = useMemo(
-    () => (rhythmCubeLoaded ? computeRhythmDateGrid(filteredCubeRows, rhythmOptions) : undefined),
-    [filteredCubeRows, rhythmCubeLoaded, rhythmOptions]
+    () =>
+      isRhythmTabActive && rhythmCubeLoaded
+        ? computeRhythmDateGridFromCoaxial(rhythmCoaxialBuckets, rhythmOptions)
+        : undefined,
+    [isRhythmTabActive, rhythmCoaxialBuckets, rhythmCubeLoaded, rhythmOptions]
   );
 
   const rhythmWeekdayExtended = useMemo(
     () =>
-      rhythmCubeLoaded ? computeRhythmWeekdayHourExtended(filteredCubeRows, rhythmOptions) : [],
-    [filteredCubeRows, rhythmCubeLoaded, rhythmOptions]
+      isRhythmTabActive && rhythmCubeLoaded
+        ? computeRhythmWeekdayHourFromCoaxial(filteredCubeRows, rhythmCoaxialBuckets, rhythmOptions)
+        : [],
+    [filteredCubeRows, isRhythmTabActive, rhythmCoaxialBuckets, rhythmCubeLoaded, rhythmOptions]
   );
   return {
     activeTab: activeTabState,

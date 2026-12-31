@@ -123,8 +123,18 @@ import iconZenmux from '@/assets/icons/zenmux.svg';
 
 export type AnalyticsEntityIconKind = 'auto' | 'model' | 'provider' | 'credential' | 'client';
 
-const hasWord = (text: string, word: string): boolean =>
-  new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`).test(text);
+const WORD_REGEX_CACHE = new Map<string, RegExp>();
+const MAX_ENTITY_ICON_CACHE_ENTRIES = 2048;
+const ENTITY_ICON_CACHE = new Map<string, string | null>();
+
+const hasWord = (text: string, word: string): boolean => {
+  let regex = WORD_REGEX_CACHE.get(word);
+  if (!regex) {
+    regex = new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`);
+    WORD_REGEX_CACHE.set(word, regex);
+  }
+  return regex.test(text);
+};
 
 const matchClientIcon = (text: string, isDark: boolean): string | null => {
   if (
@@ -347,31 +357,37 @@ export function resolveAnalyticsEntityIcon(
     .toLowerCase();
   if (!text) return null;
 
+  const cacheKey = `${resolvedTheme}|${kind}|${text}`;
+  const cached = ENTITY_ICON_CACHE.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  let resolved: string | null;
   if (kind === 'client') {
-    return (
+    resolved =
       matchClientIcon(text, isDark) ??
       matchModelFamilyIcon(text, isDark) ??
-      matchProviderGatewayIcon(text, isDark)
-    );
-  }
-
-  if (kind === 'provider' || kind === 'credential') {
-    return (
+      matchProviderGatewayIcon(text, isDark);
+  } else if (kind === 'provider' || kind === 'credential') {
+    resolved =
       matchProviderGatewayIcon(text, isDark) ??
       matchModelFamilyIcon(text, isDark) ??
-      matchClientIcon(text, isDark)
-    );
-  }
-
-  if (kind === 'model') {
+      matchClientIcon(text, isDark);
+  } else if (kind === 'model') {
     // Never fall back to client icons for models (e.g. a custom model alias named `cursor-custom`).
-    return matchModelFamilyIcon(text, isDark) ?? matchProviderGatewayIcon(text, isDark);
+    resolved = matchModelFamilyIcon(text, isDark) ?? matchProviderGatewayIcon(text, isDark);
+  } else {
+    // 'auto': match model family first, then gateway/provider, then client
+    resolved =
+      matchModelFamilyIcon(text, isDark) ??
+      matchProviderGatewayIcon(text, isDark) ??
+      matchClientIcon(text, isDark);
   }
 
-  // 'auto': match model family first, then gateway/provider, then client
-  return (
-    matchModelFamilyIcon(text, isDark) ??
-    matchProviderGatewayIcon(text, isDark) ??
-    matchClientIcon(text, isDark)
-  );
+  if (ENTITY_ICON_CACHE.size >= MAX_ENTITY_ICON_CACHE_ENTRIES) {
+    ENTITY_ICON_CACHE.clear();
+  }
+  ENTITY_ICON_CACHE.set(cacheKey, resolved);
+  return resolved;
 }

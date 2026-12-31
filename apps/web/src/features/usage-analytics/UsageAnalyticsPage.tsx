@@ -23,7 +23,11 @@ import {
 } from '@/features/quota-history';
 import { useUsageAnalytics } from './hooks/useUsageAnalytics';
 import { useSessions } from './hooks/useSessions';
-import { buildSessionsCsvExport, buildUsageAnalyticsCsvExport } from './model/csvExport';
+import {
+  buildSessionsCsvExport,
+  buildUsageAnalyticsCsvExport,
+  hasUsageAnalyticsCsvExportData,
+} from './model/csvExport';
 import type { CubeEntityRow } from './model/cubePivot';
 import { PricingUnavailableContext } from './model/displayHelpers';
 import styles from './UsageAnalyticsPage.module.scss';
@@ -149,68 +153,115 @@ function UsageAnalyticsPageInner() {
   const [efficiencyDimension, setEfficiencyDimension] = useState<EfficiencyDimension>('models');
   const [efficiencyIncludePartial, setEfficiencyIncludePartial] = useState(false);
   useHeaderRefresh(usage.refresh, isCurrentLayer);
-  const existingCsvExport = useMemo(
-    () =>
-      buildUsageAnalyticsCsvExport({
-        activeTab: usage.activeTab,
-        timeline: [],
-        modelRows: [],
-        apiKeyRows: [],
-        credentialRows: [],
-        providerRows: [],
-        heatmap: usage.heatmap,
-        cubeApiKeyRows: usage.rankings.apiKeys,
-        cubeModelRows: usage.rankings.models,
-        cubeProviderRows: usage.rankings.providers,
-        cubeCredentialRows: usage.rankings.credentials,
-        cubeTrend: usage.activeTab === 'performance' ? usage.latencyTrendSeries : usage.trendSeries,
-        insightsFocusDimension:
-          usage.focusHint === 'models' || usage.focusHint === 'credentials'
-            ? usage.focusHint
-            : 'apiKeys',
-        telemetry: usage.telemetryData,
-        telemetryTableView: perfTableView,
-        efficiencyDimension,
-        efficiencyIncludePartial,
-        pricingUnavailable,
-        timeRange: usage.filters.timeRange,
-      }),
-    [
-      pricingUnavailable,
-      usage.activeTab,
-      usage.filters.timeRange,
-      usage.focusHint,
-      usage.heatmap,
-      usage.latencyTrendSeries,
-      usage.rankings.apiKeys,
-      usage.rankings.credentials,
-      usage.rankings.models,
-      usage.rankings.providers,
-      usage.telemetryData,
-      usage.trendSeries,
-      perfTableView,
+  const sessionPage = sessions.snapshot?.pages[sessions.snapshot.page];
+  const insightsFocusDimension: 'apiKeys' | 'models' | 'credentials' =
+    usage.focusHint === 'models' || usage.focusHint === 'credentials'
+      ? usage.focusHint
+      : 'apiKeys';
+
+  const hasExportableCsv = useMemo(() => {
+    if (usage.activeTab === 'sessions') {
+      return Boolean(sessionPage && sessionPage.rows.length > 0);
+    }
+    return hasUsageAnalyticsCsvExportData({
+      activeTab: usage.activeTab,
+      timeline: [],
+      modelRows: [],
+      apiKeyRows: [],
+      credentialRows: [],
+      providerRows: [],
+      heatmap: usage.heatmap,
+      cubeApiKeyRows: usage.rankings.apiKeys,
+      cubeModelRows: usage.rankings.models,
+      cubeProviderRows: usage.rankings.providers,
+      cubeCredentialRows: usage.rankings.credentials,
+      cubeTrend: usage.activeTab === 'performance' ? usage.latencyTrendSeries : null,
+      insightsFocusDimension,
+      telemetry: usage.telemetryData,
+      telemetryTableView: perfTableView,
       efficiencyDimension,
       efficiencyIncludePartial,
-    ]
-  );
-  const sessionPage = sessions.snapshot?.pages[sessions.snapshot.page];
-  const csvExport = usage.activeTab === 'sessions'
-    ? buildSessionsCsvExport(sessionPage, (sessions.snapshot?.page ?? 0) + 1, sessions.sort, usage.browserTimeZone)
-    : existingCsvExport;
+    });
+  }, [
+    efficiencyDimension,
+    efficiencyIncludePartial,
+    insightsFocusDimension,
+    perfTableView,
+    sessionPage,
+    usage.activeTab,
+    usage.heatmap,
+    usage.latencyTrendSeries,
+    usage.rankings.apiKeys,
+    usage.rankings.credentials,
+    usage.rankings.models,
+    usage.rankings.providers,
+    usage.telemetryData,
+  ]);
 
   const canExportCsv = Boolean(
-    csvExport &&
+    hasExportableCsv &&
       (usage.activeTab === 'sessions'
         ? !sessions.loading
         : !usage.activeDataStale && !usage.isTransitioning)
   );
   const handleExportCsv = useCallback(() => {
-    if (!canExportCsv || !csvExport) return;
+    if (!canExportCsv) return;
+    const csvExport =
+      usage.activeTab === 'sessions'
+        ? buildSessionsCsvExport(
+            sessionPage,
+            (sessions.snapshot?.page ?? 0) + 1,
+            sessions.sort,
+            usage.browserTimeZone
+          )
+        : buildUsageAnalyticsCsvExport({
+            activeTab: usage.activeTab,
+            timeline: [],
+            modelRows: [],
+            apiKeyRows: [],
+            credentialRows: [],
+            providerRows: [],
+            heatmap: usage.heatmap,
+            cubeApiKeyRows: usage.rankings.apiKeys,
+            cubeModelRows: usage.rankings.models,
+            cubeProviderRows: usage.rankings.providers,
+            cubeCredentialRows: usage.rankings.credentials,
+            cubeTrend: usage.activeTab === 'performance' ? usage.latencyTrendSeries : usage.trendSeries,
+            insightsFocusDimension,
+            telemetry: usage.telemetryData,
+            telemetryTableView: perfTableView,
+            efficiencyDimension,
+            efficiencyIncludePartial,
+            pricingUnavailable,
+            timeRange: usage.filters.timeRange,
+          });
+    if (!csvExport) return;
     downloadBlob({
       filename: csvExport.filename,
       blob: new Blob([csvExport.content], { type: 'text/csv;charset=utf-8' }),
     });
-  }, [canExportCsv, csvExport]);
+  }, [
+    canExportCsv,
+    efficiencyDimension,
+    efficiencyIncludePartial,
+    insightsFocusDimension,
+    perfTableView,
+    pricingUnavailable,
+    sessionPage,
+    sessions.snapshot?.page,
+    sessions.sort,
+    usage.activeTab,
+    usage.browserTimeZone,
+    usage.filters.timeRange,
+    usage.heatmap,
+    usage.latencyTrendSeries,
+    usage.rankings.apiKeys,
+    usage.rankings.credentials,
+    usage.rankings.models,
+    usage.rankings.providers,
+    usage.telemetryData,
+    usage.trendSeries,
+  ]);
 
   const handleNarrowFromDrawer = useCallback(
     (target: EntityDrawerTarget) => {
