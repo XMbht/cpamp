@@ -1163,7 +1163,7 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     expect(latestResult?.cubeDataStale).toBe(true);
     expect(latestResult?.activeDataStale).toBe(true);
     expect(latestResult?.analyticsSecurityScopeKey).toContain('hash_prod');
-    expect(cubeCall?.securityScopeKey).toBe(latestResult?.analyticsSecurityScopeKey);
+    expect(cubeCall?.securityScopeKey).toBe(JSON.stringify(['', '']));
 
     await act(async () => {
       latestResult?.setFilters({ apiKeyHash: 'hash_staging', apiKeyHashes: ['hash_staging'] });
@@ -1171,8 +1171,9 @@ describe('useUsageAnalytics phase-2 orchestration', () => {
     });
     const cubeCallAfterSwitch =
       useMonitoringAnalyticsCubeMock.mock.calls[useMonitoringAnalyticsCubeMock.mock.calls.length - 1]?.[0];
-    expect(cubeCallAfterSwitch?.securityScopeKey).toContain('hash_staging');
-    expect(cubeCallAfterSwitch?.securityScopeKey).not.toBe(cubeCall?.securityScopeKey);
+    expect(latestResult?.analyticsSecurityScopeKey).toContain('hash_staging');
+    expect(cubeCallAfterSwitch?.filters).toEqual({ api_key_hashes: ['hash_staging'] });
+    expect(cubeCallAfterSwitch?.securityScopeKey).toBe(cubeCall?.securityScopeKey);
 
     await act(async () => {
       latestResult?.setActiveTab('rhythm');

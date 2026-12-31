@@ -943,7 +943,7 @@ export function useUsageAnalytics(
     allowWhenDisabled: true,
     paused: routePaused || activeTabState !== 'sessions',
     keepPreviousData: true,
-    securityScopeKey: analyticsSecurityScopeKey,
+    securityScopeKey: querySecurityScopeKey,
   });
   const heatmapQuery = useMonitoringAnalytics({
     fromMs: canFetchAnalytics && rhythmActivated ? bounds?.fromMs : undefined,
