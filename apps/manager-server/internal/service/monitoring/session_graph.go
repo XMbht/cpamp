@@ -127,7 +127,10 @@ func (g *sessionGraph) add(edge usageeventrepo.SessionEdge) error {
 // resolve batches the ancestor closure in memory after the bounded edge pass.
 // Topological order makes root agreement and cycle rejection linear in graph
 // size, without recursion or one database lookup per ancestor.
-func (g *sessionGraph) resolve(ctx context.Context, events []sessionEvidence) ([]*sessionNode, error) {
+func (g *sessionGraph) resolve(ctx context.Context, seedCount int, seedAt func(int) *sessionNode) ([]*sessionNode, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var reachable []*sessionNode
 	include := func(node *sessionNode) {
 		if !node.reachable {
@@ -135,8 +138,8 @@ func (g *sessionGraph) resolve(ctx context.Context, events []sessionEvidence) ([
 			reachable = append(reachable, node)
 		}
 	}
-	for _, event := range events {
-		include(event.node)
+	for i := range seedCount {
+		include(seedAt(i))
 	}
 	var ordered []*sessionNode
 	for i := 0; i < len(reachable); i++ {

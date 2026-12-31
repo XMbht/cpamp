@@ -3,6 +3,7 @@ package monitoring
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	usageeventrepo "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/repository/usageevent"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
 )
@@ -1006,5 +1008,191 @@ func TestAnalyticsSessionDetailFullRetentionPreservesWindowRedactions(t *testing
 	}
 	if len(fullDetail.Requests) != 1 || fullDetail.Requests[0].Model != "" {
 		t.Fatalf("full_retention detail leaked disconnected root ID: %+v", fullDetail.Requests)
+	}
+}
+
+func TestAnalyticsSessionsWindowSpanBoundary(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	insertSessionFixtureEvent(t, db, sessionFixtureEvent{
+		id: "span", key: sessionFixtureKeyA, session: "span-boundary-root", at: 1,
+	})
+	svc := New(st)
+	from := sessionFixtureMS
+	const capMS = int64(366 * 24 * time.Hour / time.Millisecond)
+	to := from + capMS
+	req := AnalyticsSessionsRequest{FromMS: &from, ToMS: &to}
+	got, err := svc.AnalyticsSessions(t.Context(), req)
+	if err != nil || got == nil || got.Total != 1 {
+		t.Fatalf("366-day window: %+v, %v", got, err)
+	}
+	to++
+	if got, err := svc.AnalyticsSessions(t.Context(), req); got != nil || !errors.Is(err, ErrSessionRequest) {
+		t.Fatalf("366 days + 1 ms: %+v, %v", got, err)
+	}
+}
+
+func TestSessionRedactionMatcherSharedAcrossConcurrentProjections(t *testing.T) {
+	graph := &sessionGraph{nodes: map[usageeventrepo.SessionIdentity]*sessionNode{
+		{KeyDigest: sessionFixtureKeyA, SessionID: "ab"}:            {},
+		{KeyDigest: sessionFixtureKeyA, SessionID: "prefix00one"}:   {},
+		{KeyDigest: sessionFixtureKeyA, SessionID: "prefix00two"}:   {},
+		{KeyDigest: sessionFixtureKeyA, SessionID: "prefix00three"}: {},
+	}}
+	matcher := newSessionRedactionMatcher(graph, [32]byte{1})
+	cases := []struct {
+		name      string
+		value     string
+		budget    int
+		wantMatch bool
+		wantErr   error
+	}{
+		{name: "exact_zero_budget", value: "prefix00two", budget: 0, wantMatch: true},
+		{name: "short_budget_exhausted", value: "xxabzz", budget: 2, wantErr: ErrSessionQueryBudget},
+		{name: "short_embedded", value: "xxabzz", budget: 3, wantMatch: true},
+		{name: "prefix_embedded", value: "xxprefix00twozz", budget: 200, wantMatch: true},
+		{name: "negative", value: "prefix00zzz", budget: 200, wantMatch: false},
+		{name: "unicode_long_value", value: strings.ToLower(strings.Repeat("ⱥ", 80) + "prefix00two"), budget: 500, wantMatch: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rem := tc.budget
+			matched, err := matcher.matches(tc.value, &rem)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("matches(%q) err = %v, want %v", tc.value, err, tc.wantErr)
+			}
+			if matched != tc.wantMatch {
+				t.Fatalf("matches(%q) = %v, want %v", tc.value, matched, tc.wantMatch)
+			}
+		})
+	}
+}
+
+func TestAnalyticsSessionRequestRefsStayOpaqueAndStableWithinScope(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	for _, ev := range []sessionFixtureEvent{
+		{id: "r1-root", key: sessionFixtureKeyA, session: "secret-root-alpha-999", at: 1_000},
+		{id: "r1-child", key: sessionFixtureKeyA, session: "secret-child-alpha-888", parent: "secret-root-alpha-999", at: 2_000},
+		{id: "r1-child-tie", key: sessionFixtureKeyA, session: "secret-child-alpha-888", parent: "secret-root-alpha-999", at: 2_000},
+		{id: "r2-root", key: sessionFixtureKeyA, session: "secret-root-beta-777", at: 3_000},
+		{id: "r2-root-2", key: sessionFixtureKeyA, session: "secret-root-beta-777", at: 4_000},
+	} {
+		insertSessionFixtureEvent(t, db, ev)
+	}
+	svc := New(st)
+	list1, err := svc.AnalyticsSessions(ctx, sessionFixtureRequest())
+	if err != nil || len(list1.Rows) != 2 {
+		t.Fatalf("list1 = %+v, err = %v", list1, err)
+	}
+
+	seenRefs := make(map[string]struct{})
+	var firstRootWinRefs []string
+	for idx, row := range list1.Rows {
+		detailA, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+			SessionRef: row.Ref, Section: "requests", ScopeMode: sessionScopeWindow,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		detailB, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+			SessionRef: row.Ref, Section: "requests", ScopeMode: sessionScopeWindow,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(detailA.Requests, detailB.Requests) {
+			t.Fatalf("repeated reads diverged: %+v vs %+v", detailA.Requests, detailB.Requests)
+		}
+		payload, _ := json.Marshal(detailA)
+		for _, forbidden := range []string{"secret-root-alpha-999", "secret-child-alpha-888", "secret-root-beta-777", sessionFixtureKeyA} {
+			if strings.Contains(string(payload), forbidden) {
+				t.Fatalf("payload leaked raw identifier %q", forbidden)
+			}
+		}
+		for _, req := range detailA.Requests {
+			if len(req.Ref) != sessionTokenLength {
+				t.Fatalf("unexpected ref length %d (%q)", len(req.Ref), req.Ref)
+			}
+			decoded, decErr := base64.RawURLEncoding.DecodeString(req.Ref)
+			if decErr != nil || len(decoded) != 18 {
+				t.Fatalf("invalid opaque ref %q: len=%d err=%v", req.Ref, len(decoded), decErr)
+			}
+			if _, dup := seenRefs[req.Ref]; dup {
+				t.Fatalf("duplicate request ref %q across snapshot", req.Ref)
+			}
+			seenRefs[req.Ref] = struct{}{}
+			if idx == 0 {
+				firstRootWinRefs = append(firstRootWinRefs, req.Ref)
+			}
+		}
+	}
+
+	fullDetail, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: list1.Rows[0].Ref, Section: "requests", ScopeMode: sessionScopeFullRetention,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, req := range fullDetail.Requests {
+		if i < len(firstRootWinRefs) && req.Ref == firstRootWinRefs[i] {
+			t.Fatalf("full_retention reused window request ref %q", req.Ref)
+		}
+	}
+
+	list2, err := svc.AnalyticsSessions(ctx, sessionFixtureRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail2, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: list2.Rows[0].Ref, Section: "requests", ScopeMode: sessionScopeWindow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range detail2.Requests {
+		if _, reused := seenRefs[req.Ref]; reused {
+			t.Fatalf("fresh snapshot reused request ref %q", req.Ref)
+		}
+	}
+}
+
+func TestBuildAnalyticsFilterRejectsCartesianLineageExplosion(t *testing.T) {
+	st, _ := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+	cred := lineageFixtureCredential{
+		provider:  "codex",
+		oldFile:   "old-0.json",
+		oldIndex:  "old-idx-0",
+		newFile:   "f-0.json",
+		newIndex:  "idx-0",
+		account:   "user@example.com",
+		workspace: "ws-0",
+	}
+	seedMonitoringLink(t, st, cred.link(1000, 2000))
+
+	svc := New(st)
+	makeSlice := func(prefix string, n int) []string {
+		out := make([]string, n)
+		for i := range n {
+			out[i] = fmt.Sprintf("%s-%d", prefix, i)
+		}
+		return out
+	}
+
+	// Exact boundary: 32 * 64 = 2048 targets is allowed.
+	if _, _, err := svc.buildAnalyticsFilter(ctx, store.AnalyticsFilter{
+		AuthFiles:   makeSlice("f", 32),
+		AuthIndices: makeSlice("idx", 64),
+	}); err != nil {
+		t.Fatalf("expected 2048 lineage targets to succeed, got %v", err)
+	}
+
+	// Over boundary: 3 * 683 = 2049 targets must fail fast with ErrAnalyticsQueryLimitExceeded.
+	if _, _, err := svc.buildAnalyticsFilter(ctx, store.AnalyticsFilter{
+		AuthFiles:   makeSlice("f", 3),
+		AuthIndices: makeSlice("idx", 683),
+	}); !errors.Is(err, ErrAnalyticsQueryLimitExceeded) {
+		t.Fatalf("expected ErrAnalyticsQueryLimitExceeded for 2049 lineage targets, got %v", err)
 	}
 }

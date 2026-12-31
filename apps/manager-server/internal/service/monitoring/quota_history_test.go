@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -1401,6 +1402,55 @@ func TestServiceQuotaHistoryRound3Regressions(t *testing.T) {
 		if len(res.Windows) != 0 || len(res.Cycles) != 0 {
 			t.Fatalf("B1 %s reused source-backed file must fail closed, got windows=%d cycles=%d", tc.name, len(res.Windows), len(res.Cycles))
 		}
+	}
+
+	// 1b. Padded legacy source values must remain matched by the trimmed UNION branch and fail closed.
+	paddedFile := "codex-padded-source.json"
+	paddedPhysTarget := QuotaHistoryAccountTarget{
+		AuthFileSnapshot:     paddedFile,
+		AuthProviderSnapshot: "codex",
+	}
+	paddedPhysKey, ok := accountWindowUsageTargetKey(AccountWindowUsageTarget{
+		AuthFileSnapshot:     paddedPhysTarget.AuthFileSnapshot,
+		AuthProviderSnapshot: paddedPhysTarget.AuthProviderSnapshot,
+	})
+	if !ok {
+		t.Fatalf("expected valid padded physical key")
+	}
+	if err := st.QuotaSnapshots.InsertObservationWrites(ctx, []model.AccountQuotaObservationWrite{
+		mkObs("r3-pad-1", paddedPhysKey, "codex", "five-hour", "all", "", cStart+10_000, cStart, cEnd, 100.0),
+		mkObs("r3-pad-2", paddedPhysKey, "codex", "five-hour", "all", "", cStart+60_000, cStart, cEnd, 90.0),
+	}); err != nil {
+		t.Fatalf("insert padded physical window: %v", err)
+	}
+	for _, row := range []struct {
+		hash, ws, email string
+		ts              int64
+	}{
+		{"r3-pad-ev1", "ws-pad-a", "pa@example.com", cStart + 20_000},
+		{"r3-pad-ev2", "ws-pad-b", "pb@example.com", cStart + 30_000},
+	} {
+		if _, err := st.SQLDB().ExecContext(ctx, `insert into usage_events (
+			event_hash, timestamp, timestamp_ms, provider, model, requested_model, resolved_model,
+			source, auth_file_snapshot, auth_provider_snapshot, auth_account_id_snapshot, account_snapshot,
+			input_tokens, normalized_total_input_tokens, output_tokens, total_tokens, failed, created_at_ms
+		) values (?, ?, ?, 'codex', 'gpt-5.4', 'gpt-5.4', 'gpt-5.4', ?, '', 'codex', ?, ?, 1000, 1000, 500, 1500, 0, ?)`,
+			row.hash, time.UnixMilli(row.ts).UTC().Format(time.RFC3339), row.ts,
+			"  "+paddedFile+"  ", row.ws, row.email, row.ts); err != nil {
+			t.Fatalf("insert padded collision event: %v", err)
+		}
+	}
+	if res, err := svc.QuotaHistory(ctx, QuotaHistoryRequest{Account: paddedPhysTarget, Provider: "codex", Days: 7}); err != nil {
+		t.Fatalf("padded source unexpected err: %v", err)
+	} else if len(res.Windows) != 0 || len(res.Cycles) != 0 {
+		t.Fatalf("padded reused source must fail closed, got windows=%d cycles=%d", len(res.Windows), len(res.Cycles))
+	}
+
+	// 1c. Canceled context during physical identity verification must propagate error instead of 200 empty.
+	canceledCtx, cancelFn := context.WithCancel(ctx)
+	cancelFn()
+	if _, err := svc.QuotaHistory(canceledCtx, QuotaHistoryRequest{Account: paddedPhysTarget, Provider: "codex", Days: 7}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled physical-key query err = %v, want context.Canceled", err)
 	}
 
 	// 2. B2: Disjoint eras separated by a short excluded interval (5m < gapThresholdMS) must NOT

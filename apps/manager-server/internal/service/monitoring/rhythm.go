@@ -25,7 +25,13 @@ const (
 	// Active-session deduplication reads raw usage_events; keep it strictly bounded
 	// to operational windows so annual views never trigger a 365-day raw scan.
 	maxRhythmActiveSessionsSpanMS = int64(32 * 24 * time.Hour / time.Millisecond)
+	rhythmYearReadTimeout         = 30 * time.Second
 )
+
+type rhythmSessionEvent struct {
+	node      *sessionNode
+	timestamp int64
+}
 
 type AnalyticsRhythmRequest struct {
 	Mode             string   `json:"mode"`
@@ -156,6 +162,9 @@ func rhythmYearTimezoneHasSubHourOffset(loc *time.Location, fromMS, toMS int64) 
 		if _, offset := time.UnixMilli(ts).In(loc).Zone(); offset%3600 != 0 {
 			return true
 		}
+		if toMS-ts <= stepMS {
+			break
+		}
 	}
 	_, offset := time.UnixMilli(toMS).In(loc).Zone()
 	return offset%3600 != 0
@@ -167,6 +176,15 @@ func (s *Service) analyticsRhythmYearGrid(
 	tzName string,
 	loc *time.Location,
 ) (*AnalyticsRhythmResponse, error) {
+	queryCtx, cancel := context.WithTimeout(ctx, rhythmYearReadTimeout)
+	defer cancel()
+	readError := func(err error) error {
+		if ctxErr := queryCtx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return err
+	}
+
 	nowMS := time.Now().UnixMilli()
 	window := AnalyticsRhythmWindow{
 		FromMS:      req.FromMS,
@@ -175,14 +193,14 @@ func (s *Service) analyticsRhythmYearGrid(
 		Timezone:    tzName,
 	}
 	if rhythmYearTimezoneHasSubHourOffset(loc, req.FromMS, req.ToMS) {
-		tx, err := s.store.SQLDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		tx, err := s.store.SQLDB().BeginTx(queryCtx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
-			return nil, err
+			return nil, readError(err)
 		}
-		firstStoredMS, firstErr := earliestAggregateTimestampMSTx(ctx, tx)
+		firstStoredMS, firstErr := earliestAggregateTimestampMSTx(queryCtx, tx)
 		_ = tx.Rollback()
 		if firstErr != nil {
-			return nil, firstErr
+			return nil, readError(firstErr)
 		}
 		return &AnalyticsRhythmResponse{
 			Mode:           rhythmModeYearGrid,
@@ -209,14 +227,14 @@ func (s *Service) analyticsRhythmYearGrid(
 	})
 	unsupported := collectRhythmYearUnsupportedFilters(rawFilter)
 	if len(unsupported) > 0 {
-		tx, err := s.store.SQLDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		tx, err := s.store.SQLDB().BeginTx(queryCtx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
-			return nil, err
+			return nil, readError(err)
 		}
-		firstStoredMS, firstErr := earliestAggregateTimestampMSTx(ctx, tx)
+		firstStoredMS, firstErr := earliestAggregateTimestampMSTx(queryCtx, tx)
 		_ = tx.Rollback()
 		if firstErr != nil {
-			return nil, firstErr
+			return nil, readError(firstErr)
 		}
 		return &AnalyticsRhythmResponse{
 			Mode:               rhythmModeYearGrid,
@@ -228,19 +246,19 @@ func (s *Service) analyticsRhythmYearGrid(
 			Days:               []AnalyticsRhythmDayBucket{},
 		}, nil
 	}
-	tx, err := s.store.SQLDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.store.SQLDB().BeginTx(queryCtx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, readError(err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	firstStoredMS, err := earliestAggregateTimestampMSTx(ctx, tx)
+	firstStoredMS, err := earliestAggregateTimestampMSTx(queryCtx, tx)
 	if err != nil {
-		return nil, err
+		return nil, readError(err)
 	}
-	prices, err := s.store.ModelPrices.LoadAllTx(ctx, tx)
+	prices, err := s.store.ModelPrices.LoadAllTx(queryCtx, tx)
 	if err != nil && !errors.Is(err, store.ErrUsagePricingCoverageIncomplete) {
-		return nil, err
+		return nil, readError(err)
 	}
 	pricingUnavailable := errors.Is(err, store.ErrUsagePricingCoverageIncomplete)
 
@@ -252,25 +270,31 @@ func (s *Service) analyticsRhythmYearGrid(
 	cubeFilter := buildUsageCubeFilter(cubeReq, req.FromMS, req.ToMS)
 	dayMap := make(map[string]*AnalyticsRhythmDayBucket, 366)
 	var totalRequests, pricedRequests int64
+	var lastBucketMS int64
+	var lastAcc *AnalyticsRhythmDayBucket
 
-	cov, err := s.store.UsageCube.StreamSummaryTx(ctx, tx, cubeFilter, func(row usagecube.Row) error {
-		if err := ctx.Err(); err != nil {
+	cov, err := s.store.UsageCube.StreamSummaryTx(queryCtx, tx, cubeFilter, func(row usagecube.Row) error {
+		if err := queryCtx.Err(); err != nil {
 			return err
 		}
-		local := time.UnixMilli(row.BucketMS).In(loc)
-		dateKey := local.Format("2006-01-02")
-		acc := dayMap[dateKey]
-		if acc == nil {
-			acc = &AnalyticsRhythmDayBucket{
-				DayMS:   rhythmCivilDayStartMS(local.Year(), local.Month(), local.Day(), loc),
-				DateKey: dateKey,
+		if lastAcc == nil || row.BucketMS != lastBucketMS {
+			local := time.UnixMilli(row.BucketMS).In(loc)
+			dateKey := local.Format("2006-01-02")
+			lastAcc = dayMap[dateKey]
+			if lastAcc == nil {
+				lastAcc = &AnalyticsRhythmDayBucket{
+					DayMS:   rhythmCivilDayStartMS(local.Year(), local.Month(), local.Day(), loc),
+					DateKey: dateKey,
+				}
+				dayMap[dateKey] = lastAcc
 			}
-			dayMap[dateKey] = acc
+			lastBucketMS = row.BucketMS
 		}
+		acc := lastAcc
 		var costUSD float64
 		var pricedCalls int64
 		if !pricingUnavailable {
-			models := []string{row.BillingModel, row.AnalyticsModel}
+			models := [2]string{row.BillingModel, row.AnalyticsModel}
 			tokens := pricing.ModelTokens{
 				PricingModel:            row.PricingModel,
 				ContextThresholdTokens:  row.ContextThresholdTokens,
@@ -286,7 +310,7 @@ func (s *Service) analyticsRhythmYearGrid(
 				LongCacheReadTokens:     row.LongCacheReadTokens,
 				LongCacheCreationTokens: row.LongCacheCreationTokens,
 			}
-			if cost, matched := pricing.CostForModelCandidatesWithServiceTierMatched(models, row.ServiceTier, tokens, prices); matched {
+			if cost, matched := pricing.CostForModelCandidatesWithServiceTierMatched(models[:], row.ServiceTier, tokens, prices); matched {
 				costUSD = cost
 				pricedCalls = row.Calls
 			}
@@ -316,10 +340,10 @@ func (s *Service) analyticsRhythmYearGrid(
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, readError(err)
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, readError(err)
 	}
 
 	var coverageStartMS *int64
@@ -498,7 +522,7 @@ func (s *Service) analyticsRhythmActiveSessions(
 	}
 
 	graph := sessionGraph{nodes: make(map[usageeventrepo.SessionIdentity]*sessionNode)}
-	evidence := make([]sessionEvidence, 0, 256)
+	evidence := make([]rhythmSessionEvent, 0, 256)
 	var retainedRequests, unattributedRequests int64
 	if err := usageeventrepo.StreamSessionEventsTx(queryCtx, tx, filter, watermark, func(event usageeventrepo.SessionEvent) error {
 		retainedRequests++
@@ -510,7 +534,7 @@ func (s *Service) analyticsRhythmActiveSessions(
 		if nodeErr != nil {
 			return nodeErr
 		}
-		evidence = append(evidence, sessionEvidence{timestamp: event.TimestampMS, node: node})
+		evidence = append(evidence, rhythmSessionEvent{timestamp: event.TimestampMS, node: node})
 		return nil
 	}); err != nil {
 		return nil, mapRhythmSessionError(ctx, queryCtx, err)
@@ -526,7 +550,9 @@ func (s *Service) analyticsRhythmActiveSessions(
 		return nil, mapRhythmSessionError(ctx, queryCtx, err)
 	}
 
-	if _, err := graph.resolve(queryCtx, evidence); err != nil {
+	if _, err := graph.resolve(queryCtx, len(seeds), func(i int) *sessionNode {
+		return graph.nodes[seeds[i]]
+	}); err != nil {
 		return nil, mapRhythmSessionError(ctx, queryCtx, err)
 	}
 

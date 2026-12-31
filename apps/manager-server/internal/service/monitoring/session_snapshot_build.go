@@ -4,10 +4,12 @@ import (
 	"cmp"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
+	"hash"
 	"math"
 	"slices"
 	"strings"
@@ -243,19 +245,23 @@ func newSessionRedactionMatcher(graph *sessionGraph, key [32]byte) *sessionRedac
 		ids:           make(map[[16]byte]struct{}),
 		prefixLengths: make(map[[16]byte][]int),
 	}
+	mac := hmac.New(sha256.New, m.key[:])
+	var sum [sha256.Size]byte
+	var idBytes [maxSessionDisplayBytes]byte
 	for identity := range graph.nodes {
 		id := strings.ToLower(strings.TrimSpace(identity.SessionID))
 		if len(id) == 0 || len(id) > maxSessionDisplayBytes {
 			continue
 		}
-		digest := sessionRedactionDigest(&m.key, id)
+		b := idBytes[:copy(idBytes[:], id)]
+		digest := sessionRedactionDigest(mac, b, &sum)
 		if _, seen := m.ids[digest]; seen {
 			continue
 		}
 		m.ids[digest] = struct{}{}
 		m.bytes += 48
 		if len(id) >= sessionDisplayPrefix {
-			prefix := sessionRedactionDigest(&m.key, id[:sessionDisplayPrefix])
+			prefix := sessionRedactionDigest(mac, b[:sessionDisplayPrefix], &sum)
 			if !slices.Contains(m.prefixLengths[prefix], len(id)) {
 				m.prefixLengths[prefix] = append(m.prefixLengths[prefix], len(id))
 				m.bytes += 16
@@ -270,48 +276,47 @@ func newSessionRedactionMatcher(graph *sessionGraph, key [32]byte) *sessionRedac
 	return m
 }
 
-func sessionRedactionDigest(key *[32]byte, value string) [16]byte {
-	mac := hmac.New(sha256.New, key[:])
-	_, _ = mac.Write([]byte(value))
-	var full [sha256.Size]byte
-	mac.Sum(full[:0])
-	var out [16]byte
-	copy(out[:], full[:16])
-	return out
+func sessionRedactionDigest(mac hash.Hash, value []byte, scratch *[sha256.Size]byte) [16]byte {
+	mac.Reset()
+	_, _ = mac.Write(value)
+	return [16]byte(mac.Sum(scratch[:0]))
 }
 
 func (m *sessionRedactionMatcher) matches(value string, remaining *int) (bool, error) {
 	if m == nil || len(m.ids) == 0 {
 		return false, nil
 	}
-	if _, exact := m.ids[sessionRedactionDigest(&m.key, value)]; exact {
+	mac := hmac.New(sha256.New, m.key[:])
+	b := []byte(value)
+	var sum [sha256.Size]byte
+	if _, exact := m.ids[sessionRedactionDigest(mac, b, &sum)]; exact {
 		return true, nil
 	}
 	for length, present := range m.shortLengths {
 		if !present {
 			continue
 		}
-		for start := range len(value) - length + 1 {
+		for start := range len(b) - length + 1 {
 			if *remaining == 0 {
 				return false, ErrSessionQueryBudget
 			}
 			*remaining--
-			if _, embedded := m.ids[sessionRedactionDigest(&m.key, value[start:start+length])]; embedded {
+			if _, embedded := m.ids[sessionRedactionDigest(mac, b[start:start+length], &sum)]; embedded {
 				return true, nil
 			}
 		}
 	}
-	for start := range len(value) - sessionDisplayPrefix + 1 {
-		prefix := sessionRedactionDigest(&m.key, value[start:start+sessionDisplayPrefix])
+	for start := range len(b) - sessionDisplayPrefix + 1 {
+		prefix := sessionRedactionDigest(mac, b[start:start+sessionDisplayPrefix], &sum)
 		for _, length := range m.prefixLengths[prefix] {
-			if start+length > len(value) {
+			if start+length > len(b) {
 				break
 			}
 			if *remaining == 0 {
 				return false, ErrSessionQueryBudget
 			}
 			*remaining--
-			if _, embedded := m.ids[sessionRedactionDigest(&m.key, value[start:start+length])]; embedded {
+			if _, embedded := m.ids[sessionRedactionDigest(mac, b[start:start+length], &sum)]; embedded {
 				return true, nil
 			}
 		}
@@ -479,8 +484,32 @@ func sessionReconcileKey(secret *[32]byte, id usageeventrepo.SessionIdentity) st
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(sum[:0]))
 }
 
+func (in *sessionInput) eventNodeAt(i int) *sessionNode { return in.events[i].node }
+
+// newSessionRequestRefGenerator derives opaque per-request refs from a single
+// build-local random 256-bit seed and monotonic counter, avoiding per-event
+// crypto/rand syscalls while keeping refs unpredictable across builds.
+func newSessionRequestRefGenerator() func() string {
+	var seed [32]byte
+	rand.Read(seed[:])
+	mac := hmac.New(sha256.New, seed[:])
+	var seq uint64
+	var counter [8]byte
+	var sum [sha256.Size]byte
+	var ref [sessionTokenLength]byte
+	return func() string {
+		seq++
+		binary.BigEndian.PutUint64(counter[:], seq)
+		mac.Reset()
+		_, _ = mac.Write(counter[:])
+		digest := mac.Sum(sum[:0])
+		base64.RawURLEncoding.Encode(ref[:], digest[:18])
+		return string(ref[:])
+	}
+}
+
 func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window AnalyticsSessionWindow, watermark int64, sort string, loc *time.Location, reconcileSecret [32]byte) (*sessionSnapshot, error) {
-	order, err := in.graph.resolve(ctx, in.events)
+	order, err := in.graph.resolve(ctx, len(in.events), in.eventNodeAt)
 	if err != nil {
 		return nil, err
 	}
@@ -637,11 +666,15 @@ func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window Analy
 		bytes:          1024 + windowRedactions.bytes,
 		events:         int(attributed),
 	}
+	if len(ranked) == 0 {
+		return snapshot, nil
+	}
+	nextRequestRef := newSessionRequestRefGenerator()
 	for i, root := range ranked {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := snapshot.appendRoot(ctx, root, i, loc, sessionReconcileKey(&reconcileSecret, root.root.identity)); err != nil {
+		if err := snapshot.appendRoot(ctx, root, i, loc, sessionReconcileKey(&reconcileSecret, root.root.identity), nextRequestRef); err != nil {
 			return nil, err
 		}
 	}
@@ -674,9 +707,9 @@ func orderSessionTreeDFS(root *sessionNode, nodes []*sessionNode) []*sessionNode
 	return ordered
 }
 
-func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuilder, index int, loc *time.Location, reconcileKey string) error {
+func (s *sessionSnapshot) appendRoot(ctx context.Context, root *sessionRootBuilder, index int, loc *time.Location, reconcileKey string, nextRequestRef func() string) error {
 	label := fmt.Sprintf("Session %d", index+1)
-	row, detail, deltaBytes, err := buildSessionRootDetail(ctx, s.id, root, label, reconcileKey, "", s.result.Window, loc, s.bytes)
+	row, detail, deltaBytes, err := buildSessionRootDetail(ctx, s.id, root, label, reconcileKey, "", s.result.Window, loc, s.bytes, nextRequestRef)
 	if err != nil {
 		return err
 	}
@@ -698,6 +731,7 @@ func buildSessionRootDetail(
 	window AnalyticsSessionWindow,
 	loc *time.Location,
 	baseBytes int,
+	nextRequestRef func() string,
 ) (AnalyticsSessionRow, sessionRootDetail, int, error) {
 	// Order nodes deterministically in DFS pre-order so children stay grouped directly under their parent.
 	slices.Reverse(root.nodes)
@@ -793,7 +827,7 @@ func buildSessionRootDetail(
 			nodeLabel = nodeLabels[e.node]
 		}
 		detail.requests[len(root.evidence)-1-i] = AnalyticsSessionRequestRow{
-			Ref: newSessionToken(), TimestampMS: e.timestamp, Model: e.model, Provider: e.provider,
+			Ref: nextRequestRef(), TimestampMS: e.timestamp, Model: e.model, Provider: e.provider,
 			NodeRef: nodeRef, NodeLabel: nodeLabel, IsRoot: e.node == root.root,
 			Failed: e.metrics.failed != 0, TotalTokens: e.metrics.tokens,
 			CostUSD: eventMetrics.CostUSD, CacheHitRate: eventMetrics.CacheHitRate,
@@ -826,7 +860,7 @@ func assembleFullRetentionRootEntry(
 	lookup sessionFullLookup,
 	retentionStartMS *int64,
 ) (*sessionFullRootEntry, error) {
-	order, err := in.graph.resolve(ctx, in.events)
+	order, err := in.graph.resolve(ctx, len(in.events), in.eventNodeAt)
 	if err != nil {
 		return nil, err
 	}
@@ -950,7 +984,7 @@ func assembleFullRetentionRootEntry(
 		ToMS:   max(rootBuilder.last+1, rootBuilder.first+1),
 	}
 	row, detail, deltaBytes, err := buildSessionRootDetail(
-		ctx, lookup.snapshotID, rootBuilder, lookup.label, lookup.reconcileKey, lookup.rowRef, bucketWindow, lookup.loc, 0,
+		ctx, lookup.snapshotID, rootBuilder, lookup.label, lookup.reconcileKey, lookup.rowRef, bucketWindow, lookup.loc, 0, newSessionRequestRefGenerator(),
 	)
 	if err != nil {
 		return nil, err

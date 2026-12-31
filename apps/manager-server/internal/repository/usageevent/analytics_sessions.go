@@ -519,7 +519,7 @@ func loadSessionChildrenFallback(ctx context.Context, tx *sql.Tx, watermark int6
 	return children, rows.Err()
 }
 
-const sessionHydrateChunkSize = 16
+const sessionHydrateChunkSize = 256
 
 func streamSessionEventsByIDs(
 	ctx context.Context,

@@ -1,9 +1,12 @@
 package monitoring
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
 )
@@ -457,5 +460,74 @@ func TestAnalyticsRhythmActiveSessions(t *testing.T) {
 		Timezone:    "UTC",
 	}); !errors.Is(err, ErrSessionQueryBudget) {
 		t.Fatalf("365d active_sessions err = %v, want ErrSessionQueryBudget", err)
+	}
+}
+
+func TestAnalyticsRhythmYearGridDeadlineAndFallBackDSTFold(t *testing.T) {
+	st, db := openMonitoringTestStoreWithSQL(t)
+	ctx := t.Context()
+
+	// Expired deadline must return DeadlineExceeded across normal and degraded paths.
+	svc := New(st)
+	fromMS := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	toMS := time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC).UnixMilli()
+	expiredCtx, cancelExpired := context.WithDeadline(ctx, time.Unix(1, 0))
+	defer cancelExpired()
+	for _, tc := range []struct {
+		name string
+		req  AnalyticsRhythmRequest
+	}{
+		{name: "normal", req: AnalyticsRhythmRequest{Mode: rhythmModeYearGrid, FromMS: fromMS, ToMS: toMS, Timezone: "America/New_York"}},
+		{name: "subhour_tz", req: AnalyticsRhythmRequest{Mode: rhythmModeYearGrid, FromMS: fromMS, ToMS: toMS, Timezone: "Asia/Kolkata"}},
+		{name: "unsupported_filter", req: AnalyticsRhythmRequest{Mode: rhythmModeYearGrid, FromMS: fromMS, ToMS: toMS, Timezone: "UTC", SearchQuery: "needle"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := svc.AnalyticsRhythm(expiredCtx, tc.req); got != nil || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expired ctx = (%+v, %v), want (nil, DeadlineExceeded)", got, err)
+			}
+		})
+	}
+
+	// Verify DST fall-back fold in America/New_York (2026-11-01 04:00Z, 05:00Z, 06:00Z)
+	// plus next civil day (2026-11-02 05:00Z) keeps distinct day buckets with lastAcc caching.
+	tsList := []int64{
+		time.Date(2026, 11, 1, 4, 10, 0, 0, time.UTC).UnixMilli(),
+		time.Date(2026, 11, 1, 5, 10, 0, 0, time.UTC).UnixMilli(),
+		time.Date(2026, 11, 1, 5, 20, 0, 0, time.UTC).UnixMilli(),
+		time.Date(2026, 11, 1, 6, 10, 0, 0, time.UTC).UnixMilli(),
+		time.Date(2026, 11, 2, 5, 10, 0, 0, time.UTC).UnixMilli(),
+	}
+	for i, ts := range tsList {
+		ev := usage.Event{
+			EventHash:   fmt.Sprintf("%064x", i+1000),
+			TimestampMS: ts,
+			RequestID:   "dst-" + string(rune('a'+i)),
+			Model:       "claude-sonnet-4-5",
+			Provider:    "anthropic",
+			APIKeyHash:  sessionFixtureKeyA,
+			TotalTokens: 100,
+			InputTokens: 60,
+			OutputTokens: 40,
+			CreatedAtMS: ts,
+		}
+		if _, err := st.UsageEvents.InsertBatch(ctx, []usage.Event{ev}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.UsageCube.CatchUp(ctx, 1000, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	_ = db
+	resp, err := svc.AnalyticsRhythm(ctx, AnalyticsRhythmRequest{
+		Mode:     rhythmModeYearGrid,
+		FromMS:   fromMS,
+		ToMS:     toMS,
+		Timezone: "America/New_York",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Days) != 2 || resp.Days[0].DateKey != "2026-11-01" || resp.Days[0].Calls != 4 || resp.Days[1].DateKey != "2026-11-02" || resp.Days[1].Calls != 1 {
+		t.Fatalf("unexpected DST fold days: %+v", resp.Days)
 	}
 }

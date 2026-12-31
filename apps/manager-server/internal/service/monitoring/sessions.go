@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	defaultSessionPage = 25
-	maxSessionPage     = 100
-	sessionReadTimeout = 20 * time.Second
+	defaultSessionPage     = 25
+	maxSessionPage         = 100
+	sessionReadTimeout     = 20 * time.Second
+	maxSessionWindowSpanMS = int64(366 * 24 * time.Hour / time.Millisecond)
 )
 
 var (
@@ -185,6 +186,9 @@ func (s *Service) AnalyticsSessions(ctx context.Context, req AnalyticsSessionsRe
 		return sessionSnapshots.listPage(s, *req.Cursor, req.Limit)
 	}
 	if req.FromMS == nil || req.ToMS == nil || *req.FromMS <= 0 || *req.FromMS >= *req.ToMS {
+		return nil, ErrSessionRequest
+	}
+	if *req.ToMS-*req.FromMS > maxSessionWindowSpanMS {
 		return nil, ErrSessionRequest
 	}
 	page := 1

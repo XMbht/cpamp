@@ -299,3 +299,99 @@ func beginSessionAncestorFixture(t *testing.T, db *sql.DB) *sql.Tx {
 	t.Cleanup(func() { _ = tx.Rollback() })
 	return tx
 }
+
+func TestStreamSessionTreeFullRetentionHydratesInChronologicalOrderAcrossChunks(t *testing.T) {
+	for _, indexed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("indexed=%t", indexed), func(t *testing.T) {
+			db := newSessionAncestorFixture(t)
+			if indexed {
+				if err := sqliterepo.RunDerivedStartupMaintenance(t.Context(), db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			key := strings.Repeat("a", 64)
+			otherKey := strings.Repeat("b", 64)
+			root := SessionIdentity{KeyDigest: key, SessionID: "root"}
+
+			type expectedRow struct {
+				id   int64
+				sess string
+				ts   int64
+			}
+			want := make([]expectedRow, 0, 260)
+			for id := int64(1); id <= 260; id++ {
+				ts := 1000 + (260-id)/3
+				sess := "root"
+				var parent any
+				if id > 1 {
+					sess = fmt.Sprintf("child-%03d", id)
+					parent = "root"
+				}
+				insertSessionAncestorFixtureRow(t, db, id, ts, key, sess, parent)
+				want = append(want, expectedRow{id: id, sess: sess, ts: ts})
+			}
+			// Noise rows outside key / beyond watermark.
+			insertSessionAncestorFixtureRow(t, db, 261, 500, otherKey, "root", nil)
+			insertSessionAncestorFixtureRow(t, db, 262, 100, key, "child-after-watermark", "root")
+
+			// Sort expected strictly by (timestamp_ms asc, id asc).
+			for i := range want {
+				for j := i + 1; j < len(want); j++ {
+					if want[j].ts < want[i].ts || (want[j].ts == want[i].ts && want[j].id < want[i].id) {
+						want[i], want[j] = want[j], want[i]
+					}
+				}
+			}
+
+			tx := beginSessionAncestorFixture(t, db)
+			type gotRow struct {
+				sess string
+				ts   int64
+			}
+			got := make([]gotRow, 0, 260)
+			err := StreamSessionTreeFullRetentionTx(
+				t.Context(),
+				tx,
+				260,
+				root,
+				func(SessionEdge) error { return nil },
+				func(ev SessionEvent) error {
+					got = append(got, gotRow{sess: ev.Identity.SessionID, ts: ev.TimestampMS})
+					return nil
+				},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != len(want) {
+				t.Fatalf("hydrated %d rows, want %d", len(got), len(want))
+			}
+			for i := range want {
+				if got[i].sess != want[i].sess || got[i].ts != want[i].ts {
+					t.Fatalf("row %d = %+v, want {sess:%s ts:%d}", i, got[i], want[i].sess, want[i].ts)
+				}
+			}
+
+			// Verify callback error across chunk boundary aborts immediately.
+			stopErr := errors.New("stop-after-chunk-boundary")
+			seen := 0
+			err = StreamSessionTreeFullRetentionTx(
+				t.Context(),
+				tx,
+				260,
+				root,
+				func(SessionEdge) error { return nil },
+				func(SessionEvent) error {
+					seen++
+					if seen == 257 {
+						return stopErr
+					}
+					return nil
+				},
+			)
+			if !errors.Is(err, stopErr) || seen != 257 {
+				t.Fatalf("abort err = %v (seen=%d), want stopErr at 257", err, seen)
+			}
+		})
+	}
+}

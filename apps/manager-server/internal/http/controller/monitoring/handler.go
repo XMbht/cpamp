@@ -97,7 +97,7 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 
 	result, err := h.App.MonitoringService.Analytics(r.Context(), req)
 	if err != nil {
-		response.Error(w, http.StatusInternalServerError, err)
+		writeAnalyticsQueryError(w, err)
 		return
 	}
 	response.JSON(w, http.StatusOK, result)
@@ -415,6 +415,9 @@ func (h *Handler) handleHeaderSnapshots(w http.ResponseWriter, r *http.Request) 
 
 func validateRequest(req monitoringsvc.Request) error {
 	if err := validateAnalyticsWindow(req.FromMS, req.ToMS); err != nil {
+		return err
+	}
+	if err := validateAnalyticsFilters(req.Filters); err != nil {
 		return err
 	}
 	if req.Include.EventsPage != nil && req.Include.EventsPage.Limit > 50000 {
