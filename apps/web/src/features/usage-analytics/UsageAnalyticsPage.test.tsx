@@ -2195,4 +2195,72 @@ describe('UsageAnalyticsPage', () => {
       });
     }
   });
+
+  it('closes the entity detail drawer when opening quota history and vice versa', () => {
+    const baseState = createUsageState();
+    const baseCredential = baseState.rankings.credentials[0];
+    const credWithIdentity: CubeEntityRow = {
+      ...baseCredential,
+      provider: 'codex',
+      authFile: 'codex.json',
+      authIndex: 'auth-idx-1',
+    };
+    mocks.usageState = createUsageState({
+      activeTab: 'efficiency',
+      rankings: {
+        ...baseState.rankings,
+        credentials: [credWithIdentity],
+      },
+    });
+    const renderer = renderPage();
+    try {
+      const credDimTab = renderer.root.findByProps({
+        'data-testid': 'efficiency-dim-credentials',
+      });
+      clickHostButton(credDimTab);
+
+      const quotaBtn = renderer.root.findByProps({
+        'data-testid': `efficiency-quota-history-${credWithIdentity.id}`,
+      });
+      const credRow = renderer.root.findAllByType('tr').find((tr) =>
+        tr.findAllByProps({ 'data-testid': `efficiency-quota-history-${credWithIdentity.id}` }).length > 0
+      );
+      expect(credRow).toBeDefined();
+
+      // Open entity detail drawer first by clicking the credential row.
+      act(() => {
+        (credRow!.props.onClick as () => void)();
+      });
+      expect(
+        renderer.root.findAllByProps({ 'data-testid': 'entity-detail-drawer-header' })
+      ).toHaveLength(1);
+      expect(
+        renderer.root.findAllByProps({ 'data-testid': 'quota-history-drawer-header' })
+      ).toHaveLength(0);
+
+      // Opening quota history must close entity detail so only one drawer is open.
+      clickHostButton(quotaBtn);
+      expect(
+        renderer.root.findAllByProps({ 'data-testid': 'entity-detail-drawer-header' })
+      ).toHaveLength(0);
+      expect(
+        renderer.root.findAllByProps({ 'data-testid': 'quota-history-drawer-header' })
+      ).toHaveLength(1);
+
+      // Re-opening entity detail must close quota history.
+      act(() => {
+        (credRow!.props.onClick as () => void)();
+      });
+      expect(
+        renderer.root.findAllByProps({ 'data-testid': 'entity-detail-drawer-header' })
+      ).toHaveLength(1);
+      expect(
+        renderer.root.findAllByProps({ 'data-testid': 'quota-history-drawer-header' })
+      ).toHaveLength(0);
+    } finally {
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  });
 });

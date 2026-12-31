@@ -90,12 +90,13 @@ function UsageAnalyticsPageInner() {
         usage.credentialDisplayContext
       );
       if (!resolvedTarget) return;
+      setDrawerState({ scopeKey: drawerScopeKey, selection: null });
       setQuotaHistoryState({
         scopeKey: quotaHistoryScopeKey,
         target: resolvedTarget,
       });
     },
-    [quotaHistoryReady, quotaHistoryScopeKey, usage.credentialDisplayContext]
+    [drawerScopeKey, quotaHistoryReady, quotaHistoryScopeKey, usage.credentialDisplayContext]
   );
   const inspectedEntity = useMemo<EntityDrawerTarget | null>(() => {
     if (!activeSelection) return null;
@@ -137,9 +138,10 @@ function UsageAnalyticsPageInner() {
               id: target.row.id,
               source: target.source ?? 'rankings',
             };
+      setQuotaHistoryState({ scopeKey: quotaHistoryScopeKey, target: null });
       setDrawerState({ scopeKey: drawerScopeKey, selection });
     },
-    [drawerScopeKey]
+    [drawerScopeKey, quotaHistoryScopeKey]
   );
   const [perfTableView, setPerfTableView] = useState<'cross_provider' | 'dimension'>(
     'cross_provider'
