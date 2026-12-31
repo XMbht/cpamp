@@ -67,6 +67,7 @@ type SessionEdge struct {
 type SessionEvent struct {
 	Identity             SessionIdentity
 	TimestampMS          int64
+	RequestID            string
 	AnalyticsModel       string
 	RequestedModel       string
 	BillingModel         string
@@ -190,6 +191,7 @@ func sessionEventSelectSQL(includeRowID bool) string {
 	return fmt.Sprintf(`%stimestamp_ms,
 		case when length(cast(api_key_hash as blob)) <= 128 then api_key_hash end,
 		case when length(cast(session_id as blob)) <= %d then session_id end,
+		case when length(cast(trim(coalesce(request_id, '')) as blob)) between 1 and 192 then trim(request_id) else '' end,
 		%s, %s, coalesce(nullif(resolved_model, ''), %s),
 		%s, %s, %s,
 		%s, %s, %s, %s,
@@ -236,12 +238,12 @@ func scanSessionEventRows(
 		var rawCategory, rawUserAgent string
 		var cached, cache int64
 		var normalizedRead sql.NullInt64
-		dests := make([]any, 0, 30)
+		dests := make([]any, 0, 31)
 		if includeRowID {
 			dests = append(dests, &rowID)
 		}
 		dests = append(dests,
-			&event.TimestampMS, &digest, &sessionID,
+			&event.TimestampMS, &digest, &sessionID, &event.RequestID,
 			&event.AnalyticsModel, &event.RequestedModel, &event.BillingModel,
 			&event.Provider, &event.RawProvider, &event.RawProviderOversized,
 			&providerKey, &authFileKey, &authIndexKey, &identityOverCap,

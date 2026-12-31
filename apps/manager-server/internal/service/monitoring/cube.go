@@ -729,8 +729,8 @@ func encodeCubeRows(
 				LongCacheReadTokens:     row.LongCacheReadTokens,
 				LongCacheCreationTokens: row.LongCacheCreationTokens,
 			}
-			cost, matched := pricing.CostForModelCandidatesWithServiceTierMatched(models, row.ServiceTier, tokens, prices)
-			if matched {
+			cost, allCovered, matched := pricing.CostCoverageForModelCandidatesWithServiceTier(models, row.ServiceTier, tokens, prices)
+			if matched && allCovered {
 				costUSD = cost
 				pricedCalls = row.Calls
 				pricedTotalTokens = row.TotalTokens
@@ -1627,17 +1627,43 @@ func locationHasSubHourOffset(loc *time.Location, fromMS, toMS int64) bool {
 	if loc == nil || loc == time.UTC {
 		return false
 	}
-	_, offStart := time.UnixMilli(fromMS).In(loc).Zone()
-	if offStart%3600 != 0 {
+	// Expand to the UTC-hour buckets that pre-aggregated hourly cube rows span
+	// so half-hour DST boundaries inside an edge UTC hour (e.g. Australia/Lord_Howe
+	// 2025-10-04 [15:30Z, 16:00Z) inside UTC hour [15:00Z, 16:00Z)) cannot be
+	// silently misbucketed through UTC-hour pre-aggregation.
+	utcFloor := (fromMS / cubeHourMS) * cubeHourMS
+	if fromMS < 0 && fromMS%cubeHourMS != 0 {
+		utcFloor -= cubeHourMS
+	}
+	utcCeil := utcFloor + cubeHourMS
+	if toMS > fromMS {
+		lastMS := toMS - 1
+		lastFloor := (lastMS / cubeHourMS) * cubeHourMS
+		if lastMS < 0 && lastMS%cubeHourMS != 0 {
+			lastFloor -= cubeHourMS
+		}
+		utcCeil = lastFloor + cubeHourMS
+	}
+	checkPoint := func(ms int64) bool {
+		tm := time.UnixMilli(ms).In(loc)
+		_, off := tm.Zone()
+		if off%3600 != 0 {
+			return true
+		}
+		zoneStart, zoneEnd := tm.ZoneBounds()
+		if !zoneStart.IsZero() && zoneStart.UnixMilli() > utcFloor && zoneStart.UnixMilli() < utcCeil && zoneStart.UnixMilli()%cubeHourMS != 0 {
+			return true
+		}
+		if !zoneEnd.IsZero() && zoneEnd.UnixMilli() > utcFloor && zoneEnd.UnixMilli() < utcCeil && zoneEnd.UnixMilli()%cubeHourMS != 0 {
+			return true
+		}
+		return false
+	}
+	if checkPoint(utcFloor) || checkPoint(fromMS) {
 		return true
 	}
 	if toMS > fromMS {
-		_, offEnd := time.UnixMilli(toMS - 1).In(loc).Zone()
-		if offEnd%3600 != 0 {
-			return true
-		}
-		_, offMid := time.UnixMilli(fromMS + (toMS-fromMS)/2).In(loc).Zone()
-		if offMid%3600 != 0 {
+		if checkPoint(toMS-1) || checkPoint(utcCeil-1) || checkPoint(fromMS+(toMS-fromMS)/2) {
 			return true
 		}
 	}
@@ -1651,18 +1677,23 @@ func cubeBucketMS(timestampMS int64, granularity string, loc *time.Location) int
 	switch granularity {
 	case cubeGranularityDay:
 		tm := time.UnixMilli(timestampMS).In(loc)
-		return time.Date(tm.Year(), tm.Month(), tm.Day(), 0, 0, 0, 0, loc).UnixMilli()
+		return rhythmCivilDayStartMS(tm.Year(), tm.Month(), tm.Day(), loc)
 	case cubeGranularityWeek:
 		tm := time.UnixMilli(timestampMS).In(loc)
 		offset := (int(tm.Weekday()) + 6) % 7 // ISO Monday = 0 .. Sunday = 6
-		dayStart := time.Date(tm.Year(), tm.Month(), tm.Day(), 0, 0, 0, 0, loc)
-		return dayStart.AddDate(0, 0, -offset).UnixMilli()
+		monNoon := time.Date(tm.Year(), tm.Month(), tm.Day()-offset, 12, 0, 0, 0, loc)
+		return rhythmCivilDayStartMS(monNoon.Year(), monNoon.Month(), monNoon.Day(), loc)
 	default:
 		if loc != time.UTC {
 			tm := time.UnixMilli(timestampMS).In(loc)
-			if _, offset := tm.Zone(); offset%3600 != 0 {
-				return time.Date(tm.Year(), tm.Month(), tm.Day(), tm.Hour(), 0, 0, 0, loc).UnixMilli()
+			_, offset := tm.Zone()
+			localMS := timestampMS + int64(offset)*1000
+			rem := ((localMS % cubeHourMS) + cubeHourMS) % cubeHourMS
+			from := timestampMS - rem
+			if zoneFrom, _ := tm.ZoneBounds(); !zoneFrom.IsZero() && zoneFrom.UnixMilli() > from {
+				from = zoneFrom.UnixMilli()
 			}
+			return from
 		}
 		rem := timestampMS % cubeHourMS
 		if rem < 0 {

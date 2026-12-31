@@ -58,9 +58,11 @@ type AnalyticsTelemetryRequest struct {
 	FromMS           int64                         `json:"from_ms"`
 	ToMS             int64                         `json:"to_ms"`
 	Timezone         string                        `json:"timezone,omitempty"`
-	Granularity      string                        `json:"granularity,omitempty"`
-	TPSMode          string                        `json:"tps_mode,omitempty"`
-	Dimension        string                        `json:"dimension,omitempty"`
+	Granularity string `json:"granularity,omitempty"`
+	// TPSMode selects throughput timing: "include_ttft" (default when omitted or blank)
+	// or "exclude_ttft" (decode-only streaming TPS). Unknown non-empty values return 400.
+	TPSMode   string `json:"tps_mode,omitempty"`
+	Dimension string `json:"dimension,omitempty"`
 	SeriesBy         string                        `json:"series_by,omitempty"`
 	SeriesKeys       []AnalyticsTelemetrySeriesKey `json:"series_keys,omitempty"`
 	SearchQuery      string                        `json:"search_query,omitempty"`
@@ -820,6 +822,8 @@ func normalizeTelemetryGranularity(input string) string {
 	}
 }
 
+// normalizeTelemetryTPSMode defaults omitted/blank TPSMode to "include_ttft".
+// Callers needing decode-only streaming TPS must pass "exclude_ttft" explicitly.
 func normalizeTelemetryTPSMode(input string) string {
 	switch strings.ToLower(strings.TrimSpace(input)) {
 	case TelemetryTPSModeExcludeTTFT:

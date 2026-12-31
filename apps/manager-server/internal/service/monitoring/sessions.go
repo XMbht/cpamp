@@ -263,9 +263,25 @@ func (s *Service) AnalyticsSessionDetail(ctx context.Context, req AnalyticsSessi
 	if scopeMode == sessionScopeWindow {
 		return sessionSnapshots.detailPage(s, req, sessionScopeWindow, limit)
 	}
-	resp, lookup, err := sessionSnapshots.detailPageOrLookupFull(s, req, limit)
-	if err != nil || resp != nil {
-		return resp, err
+	lookup, cached, err := sessionSnapshots.lookupFull(s, req)
+	if err != nil {
+		return nil, err
+	}
+	if cached {
+		genCtx, genCancel := context.WithTimeout(ctx, sessionReadTimeout)
+		currentGen, genErr := s.readSessionGenerationDB(genCtx)
+		genCancel()
+		if genErr != nil {
+			if ctx.Err() == nil && errors.Is(genCtx.Err(), context.DeadlineExceeded) {
+				return nil, ErrSessionQueryBudget
+			}
+			return nil, genErr
+		}
+		if currentGen != lookup.generation {
+			sessionSnapshots.evictSnapshot(s, lookup.snapshotID)
+			return nil, ErrSessionExpired
+		}
+		return sessionSnapshots.cachedFullPage(s, req, lookup.rootIndex, limit)
 	}
 	select {
 	case sessionBuildSlots <- struct{}{}:
@@ -277,6 +293,10 @@ func (s *Service) AnalyticsSessionDetail(ctx context.Context, req AnalyticsSessi
 	defer cancel()
 	entry, err := s.buildFullRetentionRootEntry(queryCtx, lookup)
 	if err != nil {
+		if errors.Is(err, ErrSessionExpired) {
+			sessionSnapshots.evictSnapshot(s, lookup.snapshotID)
+			return nil, ErrSessionExpired
+		}
 		if errors.Is(err, usageeventrepo.ErrSessionAncestorIndexUnavailable) {
 			return nil, ErrSessionPreparing
 		}
@@ -336,51 +356,84 @@ func (s *Service) buildSessionSnapshot(ctx context.Context, req AnalyticsSession
 	if err != nil {
 		return nil, err
 	}
-	input, watermark, err := s.readSessionInput(ctx, window, filter)
+	input, watermark, generation, err := s.readSessionInput(ctx, window, filter)
 	if err != nil {
 		return nil, err
 	}
 	// All expensive graph reductions and detail construction run after the
 	// transaction is closed; subsequent pages never read live event rows.
-	return assembleSessionSnapshot(ctx, input, window, watermark, sort, loc, sessionReconcileSecret(s))
+	snapshot, err := assembleSessionSnapshot(ctx, input, window, watermark, sort, loc, sessionReconcileSecret(s))
+	if err != nil {
+		return nil, err
+	}
+	snapshot.generation = generation
+	return snapshot, nil
 }
 
-func (s *Service) readSessionInput(ctx context.Context, window AnalyticsSessionWindow, filter store.AnalyticsFilter) (*sessionInput, int64, error) {
+func readSessionGenerationTx(ctx context.Context, tx *sql.Tx) (sessionGeneration, error) {
+	var gen sessionGeneration
+	err := tx.QueryRowContext(ctx, `select retention_gen, pricing_gen from session_consistency_state where id = 1`).Scan(&gen.retentionGen, &gen.pricingGen)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || isMissingOptionalTableErr(err, "session_consistency_state") {
+			return sessionGeneration{}, nil
+		}
+		return sessionGeneration{}, err
+	}
+	return gen, nil
+}
+
+func (s *Service) readSessionGenerationDB(ctx context.Context) (sessionGeneration, error) {
+	var gen sessionGeneration
+	err := s.store.SQLDB().QueryRowContext(ctx, `select retention_gen, pricing_gen from session_consistency_state where id = 1`).Scan(&gen.retentionGen, &gen.pricingGen)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || isMissingOptionalTableErr(err, "session_consistency_state") {
+			return sessionGeneration{}, nil
+		}
+		return sessionGeneration{}, err
+	}
+	return gen, nil
+}
+
+func (s *Service) readSessionInput(ctx context.Context, window AnalyticsSessionWindow, filter store.AnalyticsFilter) (*sessionInput, int64, sessionGeneration, error) {
 	tx, err := s.store.SQLDB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, sessionGeneration{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	generation, err := readSessionGenerationTx(ctx, tx)
+	if err != nil {
+		return nil, 0, sessionGeneration{}, err
+	}
 	watermark, err := usageeventrepo.SessionEventWatermarkTx(ctx, tx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, sessionGeneration{}, err
 	}
 	coverage, err := s.store.UsageArchives.RawCoverageTx(ctx, tx, window.FromMS, window.ToMS)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, sessionGeneration{}, err
 	}
 	prices, err := s.store.ModelPrices.LoadAllTx(ctx, tx)
 	if err != nil && !errors.Is(err, store.ErrUsagePricingCoverageIncomplete) {
-		return nil, 0, err
+		return nil, 0, sessionGeneration{}, err
 	}
 	pricesAvailable := err == nil
 	input := newSessionInput(coverage.RawDeletedEventCount > 0, coverage.Incomplete)
 	if err := usageeventrepo.StreamSessionEventsTx(ctx, tx, filter, watermark, func(event usageeventrepo.SessionEvent) error {
 		return input.addEvent(event, prices, pricesAvailable)
 	}); err != nil {
-		return nil, 0, err
+		return nil, 0, sessionGeneration{}, err
 	}
 	seeds := make([]usageeventrepo.SessionIdentity, 0, len(input.graph.nodes))
 	for id := range input.graph.nodes {
 		seeds = append(seeds, id)
 	}
 	if err := usageeventrepo.StreamSessionAncestorEdgesTx(ctx, tx, watermark, seeds, input.addEdge); err != nil {
-		return nil, 0, err
+		return nil, 0, sessionGeneration{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return nil, 0, err
+		return nil, 0, sessionGeneration{}, err
 	}
-	return input, watermark, nil
+	return input, watermark, generation, nil
 }
 
 func (s *Service) buildFullRetentionRootEntry(ctx context.Context, lookup sessionFullLookup) (*sessionFullRootEntry, error) {
@@ -389,6 +442,13 @@ func (s *Service) buildFullRetentionRootEntry(ctx context.Context, lookup sessio
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	currentGen, err := readSessionGenerationTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if currentGen != lookup.generation {
+		return nil, ErrSessionExpired
+	}
 	coverageToMS := max(lookup.windowToMS, time.Now().UnixMilli()+1)
 	rawCoverage, err := s.store.UsageArchives.RawCoverageBoundsTx(ctx, tx, 1, coverageToMS)
 	if err != nil {

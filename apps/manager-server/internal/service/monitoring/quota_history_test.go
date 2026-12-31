@@ -2200,7 +2200,10 @@ func TestServiceQuotaHistoryRound5Regressions(t *testing.T) {
 	}
 
 	// Truncated flag must survive cursor encoding/decoding AND propagate through continuation pages!
-	truncCur := encodeQuotaHistoryCursor(nowMS-7*24*3600_000, nowMS, []int64{stRes.Cycles[1].CycleID}, true)
+	truncCur, truncFlag, encErr := encodeQuotaHistoryCursor(nowMS-7*24*3600_000, nowMS, []int64{stRes.Cycles[1].CycleID}, true)
+	if encErr != nil || !truncFlag || truncCur == "" {
+		t.Fatalf("encodeQuotaHistoryCursor failed: cur=%q trunc=%v err=%v", truncCur, truncFlag, encErr)
+	}
 	decoded, err := decodeQuotaHistoryCursor(truncCur)
 	if err != nil || decoded == nil || !decoded.Truncated || len(decoded.RemainingIDs) != 1 {
 		t.Fatalf("truncated cursor round-trip failed: err=%v decoded=%+v", err, decoded)

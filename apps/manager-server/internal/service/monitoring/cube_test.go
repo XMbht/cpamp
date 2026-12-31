@@ -2076,3 +2076,126 @@ func TestAnalyticsCubeCacheSimPurgedHourDeclinesWhileRetainedHourSimulates(t *te
 		t.Fatalf("retained hour h2 priced_calls=%v sim=%v, want priced_calls=1 sim=[1,1.92,3.0]", h2[16], h2[25:28])
 	}
 }
+
+func TestAnalyticsCubeRejectsPartialCardAndMissingPromptCacheSim(t *testing.T) {
+	ctx := context.Background()
+	db := newMonitoringTestStore(t)
+	hourStart := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC).UnixMilli()
+
+	// Model A: missing Completion rate -> output tokens must NOT be treated as completely priced $0.
+	// Model B: only CacheRead rate (no Prompt rate) on an all-cache request -> actual is priced, cache sim must be 0.
+	if err := db.SaveModelPrices(ctx, map[string]store.ModelPrice{
+		"partial-no-out": {
+			Prompt:           2.0,
+			PromptConfigured: true,
+		},
+		"cache-only-model": {
+			CacheRead:           0.5,
+			CacheReadConfigured: true,
+		},
+	}); err != nil {
+		t.Fatalf("SaveModelPrices: %v", err)
+	}
+
+	evPartial := monitoringEvent("partial-1", hourStart+1000, "partial-no-out", "a1", "s1", false, 1_000_000, 500_000, 0, 0, 1_500_000, nil)
+	evPartial.Provider = "openai"
+	evPartial.AuthProviderSnapshot = "openai"
+
+	evCacheOnly := monitoringEvent("cache-only-1", hourStart+2000, "cache-only-model", "a1", "s1", false, 1_000_000, 0, 0, 0, 1_000_000, nil)
+	evCacheOnly.Provider = "openai"
+	evCacheOnly.AuthProviderSnapshot = "openai"
+	evCacheOnly.CacheReadTokens = 1_000_000
+	evCacheOnly.NormalizedTotalInputTokens = 1_000_000
+	evCacheOnly.NormalizedUncachedInputTokens = 0
+	evCacheOnly.NormalizedCacheReadTokens = 1_000_000
+	evCacheOnly.NormalizedCacheCreationTokens = 0
+
+	if _, err := db.UsageEvents.InsertBatch(ctx, []model.UsageEvent{evPartial, evCacheOnly}); err != nil {
+		t.Fatalf("InsertBatch: %v", err)
+	}
+	catchUpMonitoringCube(t, ctx, db, hourStart+10_000)
+
+	svc := New(db, false)
+	includeComp := false
+	resp, err := svc.AnalyticsCube(ctx, AnalyticsCubeRequest{
+		FromMS:            hourStart,
+		ToMS:              hourStart + cubeHourMS,
+		Timezone:          "UTC",
+		Granularity:       cubeGranularityHour,
+		IncludeComparison: &includeComp,
+	})
+	if err != nil {
+		t.Fatalf("AnalyticsCube: %v", err)
+	}
+	rowByModel := make(map[string][]any)
+	for _, r := range resp.Rows {
+		modelIdx := r[1].(int)
+		rowByModel[resp.Dims.Models[modelIdx]] = r
+	}
+	if r := rowByModel["partial-no-out"]; r == nil || r[16] != int64(0) || r[15].(float64) != 0 || r[25] != int64(0) {
+		t.Fatalf("partial-no-out should be excluded from priced_calls and cache_sim, got %v", r)
+	}
+	if r := rowByModel["cache-only-model"]; r == nil || r[16] != int64(1) || math.Abs(r[15].(float64)-0.5) > 1e-9 || r[25] != int64(0) || r[26].(float64) != 0 || r[27].(float64) != 0 {
+		t.Fatalf("cache-only-model should be priced at $0.50 with sim=[0,0,0], got %v", r)
+	}
+}
+
+func TestAnalyticsCubeAndRhythmAlignOnLordHoweSpringForwardHalfHourWindow(t *testing.T) {
+	ctx := context.Background()
+	db := newMonitoringTestStore(t)
+
+	// Australia/Lord_Howe springs forward at 2025-10-04T15:30:00Z (+10:30 -> +11:00).
+	// Window [15:30Z, 16:00Z) has pure +11:00 offset inside, but lies inside UTC hour [15:00Z, 16:00Z).
+	fromMS := time.Date(2025, 10, 4, 15, 30, 0, 0, time.UTC).UnixMilli()
+	toMS := time.Date(2025, 10, 4, 16, 0, 0, 0, time.UTC).UnixMilli()
+	eventTS := time.Date(2025, 10, 4, 15, 40, 0, 0, time.UTC).UnixMilli()
+
+	ev := monitoringEvent("lh-spring-1", eventTS, "gpt-5", "a1", "s1", false, 1000, 500, 0, 0, 1500, nil)
+	ev.Provider = "openai"
+	ev.AuthProviderSnapshot = "openai"
+	ev.APIKeyHash = sessionFixtureKeyA
+	ev.SessionID = "sess-lh-spring"
+	if _, err := db.UsageEvents.InsertBatch(ctx, []model.UsageEvent{ev}); err != nil {
+		t.Fatalf("InsertBatch: %v", err)
+	}
+	catchUpMonitoringCube(t, ctx, db, toMS+10_000)
+
+	svc := New(db, false)
+	includeComp := false
+	cubeResp, err := svc.AnalyticsCube(ctx, AnalyticsCubeRequest{
+		FromMS:            fromMS,
+		ToMS:              toMS,
+		Timezone:          "Australia/Lord_Howe",
+		Granularity:       cubeGranularityHour,
+		IncludeComparison: &includeComp,
+	})
+	if err != nil {
+		t.Fatalf("AnalyticsCube: %v", err)
+	}
+	if len(cubeResp.Rows) != 1 || cubeResp.Rows[0][0].(int64) != fromMS {
+		t.Fatalf("AnalyticsCube rows = %v, want single row at bucket %d (15:30Z)", cubeResp.Rows, fromMS)
+	}
+
+	rhythmResp, err := svc.AnalyticsRhythm(ctx, AnalyticsRhythmRequest{
+		Mode:        rhythmModeActiveSessions,
+		FromMS:      fromMS,
+		ToMS:        toMS,
+		Granularity: cubeGranularityHour,
+		Timezone:    "Australia/Lord_Howe",
+	})
+	if err != nil {
+		t.Fatalf("AnalyticsRhythm: %v", err)
+	}
+	if len(rhythmResp.SessionBuckets) != 1 || rhythmResp.SessionBuckets[0].BucketMS != fromMS {
+		t.Fatalf("AnalyticsRhythm buckets = %+v, want single bucket at %d (15:30Z)", rhythmResp.SessionBuckets, fromMS)
+	}
+
+	// Whole-hour DST transitions (e.g. America/New_York) must NOT force sub-hour raw fallback.
+	if ny, err := time.LoadLocation("America/New_York"); err == nil {
+		nyFrom := time.Date(2026, 3, 8, 5, 0, 0, 0, time.UTC).UnixMilli()
+		nyTo := time.Date(2026, 3, 8, 9, 0, 0, 0, time.UTC).UnixMilli()
+		if locationHasSubHourOffset(ny, nyFrom, nyTo) {
+			t.Fatalf("America/New_York whole-hour DST transition should not trigger sub-hour offset fallback")
+		}
+	}
+}

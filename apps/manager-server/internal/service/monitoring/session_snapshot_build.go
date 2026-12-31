@@ -70,6 +70,7 @@ type sessionInput struct {
 	retained   int64
 	untrusted  int64
 	events     []sessionEvidence
+	requestIDs map[string]struct{}
 	eventBytes int
 	graph      sessionGraph
 }
@@ -78,12 +79,19 @@ func newSessionInput(truncated, incomplete bool) *sessionInput {
 	return &sessionInput{
 		truncated:  truncated,
 		incomplete: incomplete,
+		requestIDs: make(map[string]struct{}),
 		graph:      sessionGraph{nodes: make(map[usageeventrepo.SessionIdentity]*sessionNode)},
 	}
 }
 
 func (in *sessionInput) addEvent(event usageeventrepo.SessionEvent, prices map[string]store.ModelPrice, pricesAvailable bool) error {
 	in.retained++
+	if reqID := strings.ToLower(strings.TrimSpace(event.RequestID)); len(reqID) >= 1 && len(reqID) <= maxSessionDisplayBytes {
+		if _, seen := in.requestIDs[reqID]; !seen {
+			in.requestIDs[reqID] = struct{}{}
+			in.eventBytes += len(reqID) + 32
+		}
+	}
 	if event.Identity.KeyDigest == "" {
 		in.untrusted++
 		return nil
@@ -239,7 +247,7 @@ type sessionRedactionMatcher struct {
 	bytes         int
 }
 
-func newSessionRedactionMatcher(graph *sessionGraph, key [32]byte) *sessionRedactionMatcher {
+func newSessionRedactionMatcher(graph *sessionGraph, requestIDs map[string]struct{}, key [32]byte) *sessionRedactionMatcher {
 	m := &sessionRedactionMatcher{
 		key:           key,
 		ids:           make(map[[16]byte]struct{}),
@@ -248,15 +256,15 @@ func newSessionRedactionMatcher(graph *sessionGraph, key [32]byte) *sessionRedac
 	mac := hmac.New(sha256.New, m.key[:])
 	var sum [sha256.Size]byte
 	var idBytes [maxSessionDisplayBytes]byte
-	for identity := range graph.nodes {
-		id := strings.ToLower(strings.TrimSpace(identity.SessionID))
+	addSensitive := func(raw string, allowShortSubstring bool) {
+		id := strings.ToLower(strings.TrimSpace(raw))
 		if len(id) == 0 || len(id) > maxSessionDisplayBytes {
-			continue
+			return
 		}
 		b := idBytes[:copy(idBytes[:], id)]
 		digest := sessionRedactionDigest(mac, b, &sum)
 		if _, seen := m.ids[digest]; seen {
-			continue
+			return
 		}
 		m.ids[digest] = struct{}{}
 		m.bytes += 48
@@ -266,9 +274,15 @@ func newSessionRedactionMatcher(graph *sessionGraph, key [32]byte) *sessionRedac
 				m.prefixLengths[prefix] = append(m.prefixLengths[prefix], len(id))
 				m.bytes += 16
 			}
-		} else {
+		} else if allowShortSubstring {
 			m.shortLengths[len(id)] = true
 		}
+	}
+	for identity := range graph.nodes {
+		addSensitive(identity.SessionID, true)
+	}
+	for reqID := range requestIDs {
+		addSensitive(reqID, len(reqID) >= 4)
 	}
 	for _, lengths := range m.prefixLengths {
 		slices.Sort(lengths)
@@ -335,7 +349,7 @@ type sessionDisplayProjection struct {
 	remaining    int
 }
 
-func newSessionDisplayProjection(graph *sessionGraph, inherited ...*sessionRedactionMatcher) *sessionDisplayProjection {
+func newSessionDisplayProjection(graph *sessionGraph, requestIDs map[string]struct{}, inherited ...*sessionRedactionMatcher) *sessionDisplayProjection {
 	p := &sessionDisplayProjection{
 		ids: make(map[string]struct{}), lengths: make(map[string][]int),
 		labels: make(map[string]string), remaining: maxSessionDisplayProbes,
@@ -343,13 +357,13 @@ func newSessionDisplayProjection(graph *sessionGraph, inherited ...*sessionRedac
 	if len(inherited) > 0 {
 		p.inherited = inherited[0]
 	}
-	for identity := range graph.nodes {
-		id := strings.ToLower(strings.TrimSpace(identity.SessionID))
+	addSensitive := func(raw string, allowShortSubstring bool) {
+		id := strings.ToLower(strings.TrimSpace(raw))
 		if len(id) == 0 || len(id) > maxSessionDisplayBytes {
-			continue
+			return
 		}
 		if _, seen := p.ids[id]; seen {
-			continue
+			return
 		}
 		p.ids[id] = struct{}{}
 		if len(id) >= sessionDisplayPrefix {
@@ -357,9 +371,15 @@ func newSessionDisplayProjection(graph *sessionGraph, inherited ...*sessionRedac
 			if !slices.Contains(p.lengths[prefix], len(id)) {
 				p.lengths[prefix] = append(p.lengths[prefix], len(id))
 			}
-		} else {
+		} else if allowShortSubstring {
 			p.shortLengths[len(id)] = true
 		}
+	}
+	for identity := range graph.nodes {
+		addSensitive(identity.SessionID, true)
+	}
+	for reqID := range requestIDs {
+		addSensitive(reqID, len(reqID) >= 4)
 	}
 	for _, lengths := range p.lengths {
 		slices.Sort(lengths)
@@ -457,7 +477,11 @@ func sessionEventCost(event usageeventrepo.SessionEvent, prices map[string]store
 		tokens.LongCacheReadTokens = tokens.CacheReadTokens
 		tokens.LongCacheCreationTokens = tokens.CacheCreationTokens
 	}
-	return pricing.CostForModelCandidatesWithServiceTierMatched([]string{event.BillingModel, event.AnalyticsModel}, event.ServiceTier, tokens, prices)
+	cost, complete, matched := pricing.CostCoverageForModelCandidatesWithServiceTier([]string{event.BillingModel, event.AnalyticsModel}, event.ServiceTier, tokens, prices)
+	if !matched || !complete {
+		return 0, false
+	}
+	return cost, true
 }
 
 type sessionRootBuilder struct {
@@ -519,7 +543,7 @@ func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window Analy
 		anomalies["untrusted_session"] = in.untrusted
 	}
 	var rootMetrics, childMetrics sessionTotals
-	display := newSessionDisplayProjection(&in.graph)
+	display := newSessionDisplayProjection(&in.graph, in.requestIDs)
 	for _, event := range in.events {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -642,7 +666,7 @@ func assembleSessionSnapshot(ctx context.Context, in *sessionInput, window Analy
 		return compareSessionIdentity(a.root.identity, b.root.identity)
 	})
 	attributed := rootMetrics.requests + childMetrics.requests
-	windowRedactions := newSessionRedactionMatcher(&in.graph, reconcileSecret)
+	windowRedactions := newSessionRedactionMatcher(&in.graph, in.requestIDs, reconcileSecret)
 	snapshot := &sessionSnapshot{
 		id: newSessionToken(),
 		result: AnalyticsSessionsResponse{
@@ -864,7 +888,7 @@ func assembleFullRetentionRootEntry(
 	if err != nil {
 		return nil, err
 	}
-	display := newSessionDisplayProjection(&in.graph, lookup.redactions)
+	display := newSessionDisplayProjection(&in.graph, in.requestIDs, lookup.redactions)
 	var rootBuilder *sessionRootBuilder
 	var attributed int64
 	for _, event := range in.events {
@@ -1084,8 +1108,9 @@ func sessionTimelineBucket(timestamp, bucketMS int64, window AnalyticsSessionWin
 	tm := time.UnixMilli(timestamp).In(loc)
 	if bucketMS == 0 {
 		from := cubeBucketMS(timestamp, cubeGranularityDay, loc)
-		// Compute from the event's civil date rather than adding 24 hours across DST.
-		to := time.Date(tm.Year(), tm.Month(), tm.Day()+1, 0, 0, 0, 0, loc).UnixMilli()
+		// Compute from the next civil date via noon + rhythmCivilDayStartMS to handle midnight DST gaps.
+		nextNoon := time.Date(tm.Year(), tm.Month(), tm.Day()+1, 12, 0, 0, 0, loc)
+		to := rhythmCivilDayStartMS(nextNoon.Year(), nextNoon.Month(), nextNoon.Day(), loc)
 		return max(window.FromMS, from), min(window.ToMS, to)
 	}
 	_, offset := tm.Zone()

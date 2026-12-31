@@ -75,7 +75,7 @@ func TestSessionDisplayProjectionMemoizesBoundedSubstringProbes(t *testing.T) {
 	if err := in.addEdge(usageeventrepo.SessionEdge{Identity: id}); err != nil {
 		t.Fatal(err)
 	}
-	projection := newSessionDisplayProjection(&in.graph)
+	projection := newSessionDisplayProjection(&in.graph, nil)
 	projection.remaining = 1
 	for range 2 {
 		if label, err := projection.label("prefix" + id.SessionID + "suffix"); err != nil || label != "" {

@@ -138,7 +138,11 @@ func costForSegment(
 	promptTokens := maxInt64(inputTokens-readTokens-cacheCreationTokens, 0)
 	cacheReadPrice := price.CacheRead
 	if !configuredPriceValue(cacheReadPrice, price.CacheReadConfigured) {
-		cacheReadPrice = fallbackPrice(price.Cache, price.Prompt*0.1)
+		if configuredPriceValue(price.Cache, price.CacheConfigured) {
+			cacheReadPrice = price.Cache
+		} else {
+			cacheReadPrice = price.Prompt * 0.1
+		}
 	}
 	cacheCreationPrice := price.CacheCreation
 	if !configuredPriceValue(cacheCreationPrice, price.CacheCreationConfigured) {
@@ -296,10 +300,9 @@ func segmentPriceComponentCoverage(modelName string, tokens ModelTokens, price m
 	hasPrompt := configuredPriceValue(price.Prompt, price.PromptConfigured)
 	hasCompletion := configuredPriceValue(price.Completion, price.CompletionConfigured)
 	// costForSegment multiplies legacy cachedTokens strictly by price.Cache (never price.CacheRead).
-	// Only treat legacy Cache as configured when price.Cache > 0, or when CacheRead is explicitly
-	// configured at $0 (free cache card) — never when CacheRead > 0 while Cache is left at 0.
-	hasLegacyCache := price.Cache > 0 || (price.CacheReadConfigured && price.CacheRead == 0)
-	hasCacheRead := configuredPriceValue(price.CacheRead, price.CacheReadConfigured) || price.Cache > 0 || hasPrompt
+	// Legacy Cache is configured only when price.Cache > 0 or CacheConfigured is explicitly true.
+	hasLegacyCache := configuredPriceValue(price.Cache, price.CacheConfigured)
+	hasCacheRead := configuredPriceValue(price.CacheRead, price.CacheReadConfigured) || hasLegacyCache || hasPrompt
 	hasCacheCreation := configuredPriceValue(price.CacheCreation, price.CacheCreationConfigured) || hasPrompt
 
 	consumedComponents := 0
@@ -361,7 +364,11 @@ func NoCacheCostForModelCandidatesWithServiceTierMatched(modelNames []string, se
 	tokens.LongCachedTokens = 0
 	tokens.LongCacheReadTokens = 0
 	tokens.LongCacheCreationTokens = 0
-	return CostForModelCandidatesWithServiceTierMatched(modelNames, serviceTier, tokens, prices)
+	cost, complete, cardMatched := CostCoverageForModelCandidatesWithServiceTier(modelNames, serviceTier, tokens, prices)
+	if !cardMatched || !complete {
+		return 0, false
+	}
+	return cost, true
 }
 
 // ModelHasContextTierPricing reports whether the selected price or billing
@@ -541,7 +548,8 @@ func enrichGPT56BasePrice(modelName string, price model.ModelPrice) model.ModelP
 	if !configuredPriceValue(price.Completion, price.CompletionConfigured) {
 		price.Completion = fallback.Completion
 	}
-	if !configuredPriceValue(price.CacheRead, price.CacheReadConfigured) {
+	if !configuredPriceValue(price.CacheRead, price.CacheReadConfigured) &&
+		!(price.CacheConfigured && price.Cache == 0) {
 		price.CacheRead = price.Prompt * 0.1
 	}
 	if !configuredPriceValue(price.CacheCreation, price.CacheCreationConfigured) {

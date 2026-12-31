@@ -53,11 +53,17 @@ type sessionFullRootEntry struct {
 	events   int
 }
 
+type sessionGeneration struct {
+	retentionGen int64
+	pricingGen   int64
+}
+
 type sessionFullLookup struct {
 	snapshotID   string
 	rootIndex    int
 	rootIdentity usageeventrepo.SessionIdentity
 	watermark    int64
+	generation   sessionGeneration
 	windowToMS   int64
 	loc          *time.Location
 	rowRef       string
@@ -82,6 +88,7 @@ type sessionSnapshot struct {
 	fullRetention  map[int]*sessionFullRootEntry
 	redactions     *sessionRedactionMatcher
 	watermark      int64
+	generation     sessionGeneration
 	loc            *time.Location
 	bytes          int
 	events         int
@@ -283,39 +290,67 @@ func (c *sessionSnapshotCache) detailPage(owner *Service, req AnalyticsSessionDe
 	return s.buildDetailResponse(req.Section, scopeMode, root, offset, limit, s.result.Rows[root], s.details[root], &window, &coverage), nil
 }
 
-func (c *sessionSnapshotCache) detailPageOrLookupFull(owner *Service, req AnalyticsSessionDetailRequest, limit int) (*AnalyticsSessionDetailResponse, sessionFullLookup, error) {
+func (c *sessionSnapshotCache) evictSnapshot(owner *Service, snapshotID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s := c.snapshots[snapshotID]; s != nil && s.owner == owner {
+		c.evict(snapshotID)
+	}
+}
+
+func (c *sessionSnapshotCache) lookupFull(owner *Service, req AnalyticsSessionDetailRequest) (sessionFullLookup, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.authorizedSnapshot(owner, req.SessionRef)
 	if s == nil {
-		return nil, sessionFullLookup{}, ErrSessionExpired
+		return sessionFullLookup{}, false, ErrSessionExpired
 	}
 	root, found := s.roots[req.SessionRef]
 	if !found || root < 0 || root >= len(s.rootIdentities) {
-		return nil, sessionFullLookup{}, ErrSessionExpired
+		return sessionFullLookup{}, false, ErrSessionExpired
 	}
-	offset, err := s.resolveDetailOffset(req.Cursor, req.Section, sessionScopeFullRetention, root)
-	if err != nil {
-		return nil, sessionFullLookup{}, err
-	}
-	if cached := s.fullRetention[root]; cached != nil {
-		window := cached.window
-		coverage := cached.coverage
-		return s.buildDetailResponse(req.Section, sessionScopeFullRetention, root, offset, limit, cached.row, cached.detail, &window, &coverage), sessionFullLookup{}, nil
+	if _, err := s.resolveDetailOffset(req.Cursor, req.Section, sessionScopeFullRetention, root); err != nil {
+		return sessionFullLookup{}, false, err
 	}
 	row := s.result.Rows[root]
-	return nil, sessionFullLookup{
+	lookup := sessionFullLookup{
 		snapshotID:   s.id,
 		rootIndex:    root,
 		rootIdentity: s.rootIdentities[root],
 		watermark:    s.watermark,
+		generation:   s.generation,
 		windowToMS:   s.result.Window.ToMS,
 		loc:          s.loc,
 		rowRef:       row.Ref,
 		reconcileKey: row.ReconcileKey,
 		label:        row.Label,
 		redactions:   s.redactions,
-	}, nil
+	}
+	return lookup, s.fullRetention[root] != nil, nil
+}
+
+func (c *sessionSnapshotCache) cachedFullPage(owner *Service, req AnalyticsSessionDetailRequest, root int, limit int) (*AnalyticsSessionDetailResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.authorizedSnapshot(owner, req.SessionRef)
+	if s == nil {
+		return nil, ErrSessionExpired
+	}
+	resolvedRoot, found := s.roots[req.SessionRef]
+	if !found || resolvedRoot != root {
+		return nil, ErrSessionExpired
+	}
+	offset, err := s.resolveDetailOffset(req.Cursor, req.Section, sessionScopeFullRetention, root)
+	if err != nil {
+		return nil, err
+	}
+	cached := s.fullRetention[root]
+	if cached == nil {
+		return nil, ErrSessionExpired
+	}
+	window := cached.window
+	coverage := cached.coverage
+	return s.buildDetailResponse(req.Section, sessionScopeFullRetention, root, offset, limit, cached.row, cached.detail, &window, &coverage), nil
 }
 
 func (c *sessionSnapshotCache) storeFullRetentionAndPage(

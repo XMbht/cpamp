@@ -94,6 +94,7 @@ type HistoryCycleRecord struct {
 	ModelIDsJSON          string
 	ActivationGeneration  int
 	SnapshotCount         int
+	SnapshotCountCapped   bool
 	FirstObservedAtMS     *int64
 	LastObservedAtMS      *int64
 	FirstRemainingPercent *float64
@@ -175,6 +176,25 @@ func buildCycleAccountScopeSQL(scopes []HistoryAccountScope, windowAlias, cycleA
 			parts = append(parts, fmt.Sprintf(`(coalesce(%s.actual_end_ms, %s.scheduled_end_ms) is null or coalesce(%s.actual_end_ms, %s.scheduled_end_ms) > ? or %s.actual_start_ms >= ?)`,
 				cycleAlias, cycleAlias, cycleAlias, cycleAlias, cycleAlias))
 			args = append(args, *s.ValidFromMS, *s.ValidFromMS)
+		}
+		clauses = append(clauses, "("+strings.Join(parts, " and ")+")")
+	}
+	return "(" + strings.Join(clauses, " or ") + ")", args
+}
+
+func buildHistorySnapshotScopeSQL(scopes []HistoryAccountScope, snapshotAlias string) (string, []any) {
+	clauses := make([]string, 0, len(scopes))
+	args := make([]any, 0, len(scopes)*3)
+	for _, s := range scopes {
+		parts := []string{fmt.Sprintf(`%s.account_key = ?`, snapshotAlias)}
+		args = append(args, s.AccountKey)
+		if s.ValidFromMS != nil {
+			parts = append(parts, fmt.Sprintf(`%s.observed_at_ms >= ?`, snapshotAlias))
+			args = append(args, *s.ValidFromMS)
+		}
+		if s.ValidUntilMS != nil {
+			parts = append(parts, fmt.Sprintf(`%s.observed_at_ms <= ?`, snapshotAlias))
+			args = append(args, *s.ValidUntilMS)
 		}
 		clauses = append(clauses, "("+strings.Join(parts, " and ")+")")
 	}
@@ -402,23 +422,48 @@ func (r *repository) ListHistoryWindows(
 	if len(scopes) == 0 {
 		return []HistoryWindowRecord{}, nil
 	}
+	unboundedKeys := make(map[string]struct{}, len(scopes))
+	for _, s := range scopes {
+		if s.ValidFromMS == nil && s.ValidUntilMS == nil {
+			unboundedKeys[s.AccountKey] = struct{}{}
+		}
+	}
+
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	snapScopeSQL, snapScopeArgs := buildHistorySnapshotScopeSQL(scopes, "s")
+	appliedSnapshotObsSQL := `exists (
+		select 1 from account_quota_observations o
+		where o.id = s.observation_id and o.lifecycle_applied = 1
+	)`
 	scopeSQL, scopeArgs := buildWindowAccountScopeSQL(scopes, "w")
 	where := []string{
 		scopeSQL,
 		excludeLegacyCodexWorkspaceSnapshotSQL("w"),
 	}
-	args := make([]any, 0, len(scopeArgs)+1)
+	args := make([]any, 0, len(snapScopeArgs)+len(scopeArgs)+1)
+	args = append(args, snapScopeArgs...)
 	args = append(args, scopeArgs...)
 	if trimmedProvider := strings.TrimSpace(provider); trimmedProvider != "" {
 		where = append(where, `w.provider = ?`)
 		args = append(args, trimmedProvider)
 	}
 
-	rows, err := r.db.QueryContext(ctx, `select
+	rows, err := tx.QueryContext(ctx, `select
 		w.id, w.account_key, w.provider, w.provider_window_id,
 		coalesce((
 			select s.window_label from account_quota_snapshots s
-			where s.logical_window_id = w.id and coalesce(trim(s.window_label), '') <> ''
+			where s.logical_window_id = w.id
+				and s.account_key = w.account_key
+				and s.provider = w.provider
+				and `+snapScopeSQL+`
+				and `+excludeLegacyCodexWorkspaceSnapshotSQL("s")+`
+				and `+appliedSnapshotObsSQL+`
+				and coalesce(trim(s.window_label), '') <> ''
 			order by s.observed_at_ms desc, s.id desc
 			limit 1
 		), '') as window_label,
@@ -435,7 +480,6 @@ func (r *repository) ListHistoryWindows(
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	windows := make([]HistoryWindowRecord, 0)
 	windowIndex := make(map[int64]int)
@@ -462,6 +506,7 @@ func (r *repository) ListHistoryWindows(
 			&rec.FirstSeenAtMS,
 			&rec.LastSeenAtMS,
 		); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		windowIndex[rec.ID] = len(windows)
@@ -469,26 +514,51 @@ func (r *repository) ListHistoryWindows(
 		windowIDs = append(windowIDs, rec.ID)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, err
 	}
+	rows.Close()
 	if len(windows) == 0 {
 		return windows, nil
 	}
 
 	cycleScopeSQL, cycleScopeArgs := buildCycleAccountScopeSQL(scopes, "w", "c")
-	actArgs := make([]any, 0, len(cycleScopeArgs)+len(windowIDs))
+	actArgs := make([]any, 0, len(cycleScopeArgs)+len(snapScopeArgs)*2+len(windowIDs))
 	actArgs = append(actArgs, cycleScopeArgs...)
+	actArgs = append(actArgs, snapScopeArgs...)
 	actArgs = append(actArgs, windowIDs...)
-	actRows, err := r.db.QueryContext(ctx, `select
+	actArgs = append(actArgs, snapScopeArgs...)
+	actRows, err := tx.QueryContext(ctx, `select
 		a.id, a.window_id, a.generation, a.status, a.activated_at_ms, a.deactivated_at_ms,
 		(
 			select count(*)
 			from account_quota_cycles c
 			where c.activation_id = a.id and `+cycleScopeSQL+`
+				and exists (
+					select 1 from account_quota_snapshots s
+					where s.cycle_id = c.id
+						and s.activation_id = a.id
+						and s.logical_window_id = w.id
+						and s.account_key = w.account_key
+						and s.provider = w.provider
+						and `+snapScopeSQL+`
+						and `+excludeLegacyCodexWorkspaceSnapshotSQL("s")+`
+						and `+appliedSnapshotObsSQL+`
+				)
 		) as cycle_count
 	from account_quota_window_activations a
 	join account_quota_windows w on w.id = a.window_id
 	where a.window_id in (`+sqlPlaceholders(len(windowIDs))+`)
+		and exists (
+			select 1 from account_quota_snapshots s
+			where s.activation_id = a.id
+				and s.logical_window_id = w.id
+				and s.account_key = w.account_key
+				and s.provider = w.provider
+				and `+snapScopeSQL+`
+				and `+excludeLegacyCodexWorkspaceSnapshotSQL("s")+`
+				and `+appliedSnapshotObsSQL+`
+		)
 	order by a.window_id asc, a.generation desc, a.id desc`, actArgs...)
 	if err != nil {
 		return nil, err
@@ -517,7 +587,20 @@ func (r *repository) ListHistoryWindows(
 	if err := actRows.Err(); err != nil {
 		return nil, err
 	}
-	return windows, nil
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	filtered := make([]HistoryWindowRecord, 0, len(windows))
+	for _, win := range windows {
+		if len(win.Activations) == 0 {
+			if _, isCanonical := unboundedKeys[win.AccountKey]; !isCanonical {
+				continue
+			}
+		}
+		filtered = append(filtered, win)
+	}
+	return filtered, nil
 }
 
 func (r *repository) ListHistoryCycles(
@@ -902,12 +985,6 @@ func (r *repository) queryHistoryCyclesExec(
 		c.first_observation_id, c.last_observation_id, c.parent_cycle_id,
 		c.created_at_ms, c.updated_at_ms,
 		w.id, w.account_key, w.provider, w.provider_window_id,
-		coalesce((
-			select s.window_label from account_quota_snapshots s
-			where s.logical_window_id = w.id and coalesce(trim(s.window_label), '') <> ''
-			order by s.observed_at_ms desc, s.id desc
-			limit 1
-		), '') as window_label,
 		w.window_kind, w.window_mode, w.model_scope_kind,
 		coalesce(w.model_scope_key, ''), coalesce(w.model_ids_json, ''),
 		a.generation
@@ -946,7 +1023,6 @@ func (r *repository) queryHistoryCyclesExec(
 			&rec.AccountKey,
 			&rec.Provider,
 			&rec.ProviderWindowID,
-			&rec.WindowLabel,
 			&rec.WindowKind,
 			&rec.WindowMode,
 			&rec.ModelScopeKind,
@@ -978,6 +1054,7 @@ type cycleSnapshotSummary struct {
 	firstRemainingPercent *float64
 	lastRemainingPercent  *float64
 	planType              string
+	windowLabel           string
 	spansDisjointEras     bool
 }
 
@@ -1056,6 +1133,29 @@ func (r *repository) loadCycleSnapshotSummariesExec(
 		summary.lastObservedAtMS = int64Pointer(lastObs)
 		summary.lastRemainingPercent = float64Pointer(lastRem)
 		summary.planType = strings.TrimSpace(planType.String)
+
+		labelWhereParts := []string{
+			`s.cycle_id = ?`,
+			excludeLegacyCodexWorkspaceSnapshotSQL("s"),
+			`exists (select 1 from account_quota_observations o where o.id = s.observation_id and o.lifecycle_applied = 1)`,
+			`coalesce(trim(s.window_label), '') <> ''`,
+		}
+		labelArgs := make([]any, 0, 1+len(allowedRanges)*2)
+		labelArgs = append(labelArgs, rec.Cycle.ID)
+		if rangeSQL, rangeArgs := buildObservedRangesSQL("s.observed_at_ms", allowedRanges); rangeSQL != "" {
+			labelWhereParts = append(labelWhereParts, rangeSQL)
+			labelArgs = append(labelArgs, rangeArgs...)
+		}
+		var cycleLabel sql.NullString
+		if err := exec.QueryRowContext(ctx, `select s.window_label
+		from account_quota_snapshots s
+		where `+strings.Join(labelWhereParts, " and ")+`
+		order by s.observed_at_ms desc, s.id desc
+		limit 1`, labelArgs...).Scan(&cycleLabel); err != nil && err != sql.ErrNoRows {
+			return nil, err
+		}
+		summary.windowLabel = strings.TrimSpace(cycleLabel.String)
+
 		if len(allowedRanges) > 1 && summary.firstObservedAtMS != nil && summary.lastObservedAtMS != nil {
 			firstEra := ObservedEraIndexForTimestamp(*summary.firstObservedAtMS, allowedRanges)
 			lastEra := ObservedEraIndexForTimestamp(*summary.lastObservedAtMS, allowedRanges)
@@ -1069,7 +1169,14 @@ func (r *repository) loadCycleSnapshotSummariesExec(
 }
 
 func applyCycleSnapshotSummary(rec *HistoryCycleRecord, summary cycleSnapshotSummary) {
-	rec.SnapshotCount = summary.count
+	if summary.count > defaultCycleSnapshotLimit {
+		rec.SnapshotCount = defaultCycleSnapshotLimit
+		rec.SnapshotCountCapped = true
+	} else {
+		rec.SnapshotCount = summary.count
+		rec.SnapshotCountCapped = false
+	}
+	rec.WindowLabel = summary.windowLabel
 	rec.FirstObservedAtMS = summary.firstObservedAtMS
 	rec.LastObservedAtMS = summary.lastObservedAtMS
 	rec.FirstRemainingPercent = summary.firstRemainingPercent

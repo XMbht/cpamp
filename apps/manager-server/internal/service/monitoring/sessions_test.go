@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/model"
 	usageeventrepo "github.com/seakee/cpa-manager-plus/apps/manager-server/internal/repository/usageevent"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/store"
 	"github.com/seakee/cpa-manager-plus/apps/manager-server/internal/usage"
@@ -483,7 +484,7 @@ func TestSessionSnapshotCacheExpiryCapacityAndImmutability(t *testing.T) {
 func TestAnalyticsSessionsPageDefaultsAndSorts(t *testing.T) {
 	st, db := openMonitoringTestStoreWithSQL(t)
 	ctx := context.Background()
-	if err := st.SaveModelPrices(ctx, map[string]store.ModelPrice{"explicit-zero-price": {PromptConfigured: true}}); err != nil {
+	if err := st.SaveModelPrices(ctx, map[string]store.ModelPrice{"explicit-zero-price": {PromptConfigured: true, CacheConfigured: true}}); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 26 {
@@ -1038,7 +1039,7 @@ func TestSessionRedactionMatcherSharedAcrossConcurrentProjections(t *testing.T) 
 		{KeyDigest: sessionFixtureKeyA, SessionID: "prefix00two"}:   {},
 		{KeyDigest: sessionFixtureKeyA, SessionID: "prefix00three"}: {},
 	}}
-	matcher := newSessionRedactionMatcher(graph, [32]byte{1})
+	matcher := newSessionRedactionMatcher(graph, nil, [32]byte{1})
 	cases := []struct {
 		name      string
 		value     string
@@ -1194,5 +1195,132 @@ func TestBuildAnalyticsFilterRejectsCartesianLineageExplosion(t *testing.T) {
 		AuthIndices: makeSlice("idx", 683),
 	}); !errors.Is(err, ErrAnalyticsQueryLimitExceeded) {
 		t.Fatalf("expected ErrAnalyticsQueryLimitExceeded for 2049 lineage targets, got %v", err)
+	}
+}
+
+func TestFullRetentionExpiresOnRetentionAndPriceMutationsAndRedactsRequestID(t *testing.T) {
+	ctx := context.Background()
+	st := newMonitoringTestStore(t)
+	base := time.Date(2026, 6, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
+	if err := st.SaveModelPrices(ctx, map[string]store.ModelPrice{
+		"gpt-5": {Prompt: 2, Completion: 8, PromptConfigured: true, CompletionConfigured: true},
+	}); err != nil {
+		t.Fatalf("SaveModelPrices: %v", err)
+	}
+
+	ev1 := monitoringEvent("sess-gen-1", base+1000, "gpt-5", "a1", "s1", false, 1000, 500, 0, 0, 1500, nil)
+	ev1.APIKeyHash = sessionFixtureKeyA
+	ev1.SessionID = "sess-root-gen"
+	ev1.RequestID = "req42"
+	ev1.Provider = "my-custom-provider"
+	ev1.AuthProviderSnapshot = "my-custom-provider"
+	ev1.AccountSnapshot = "acct-req42@example.test"
+
+	longReqID := "req_long_" + strings.Repeat("x", 140)
+	ev2 := monitoringEvent("sess-gen-2", base+2000, "gpt-5", "a1", "s1", false, 1000, 500, 0, 0, 1500, nil)
+	ev2.APIKeyHash = sessionFixtureKeyA
+	ev2.SessionID = "sess-root-gen"
+	ev2.RequestID = longReqID
+	ev2.Provider = "my-custom-provider"
+	ev2.AuthProviderSnapshot = "my-custom-provider"
+	ev2.AccountSnapshot = "acct-" + longReqID + "@example.com"
+
+	if _, err := st.UsageEvents.InsertBatch(ctx, []model.UsageEvent{ev1, ev2}); err != nil {
+		t.Fatalf("InsertBatch: %v", err)
+	}
+
+	svc := New(st)
+	fromMS, toMS := base, base+3600_000
+	listResp, err := svc.AnalyticsSessions(ctx, AnalyticsSessionsRequest{FromMS: &fromMS, ToMS: &toMS})
+	if err != nil || len(listResp.Rows) != 1 {
+		t.Fatalf("AnalyticsSessions failed: err=%v rows=%d", err, len(listResp.Rows))
+	}
+	ref := listResp.Rows[0].Ref
+
+	// Verify both 5-byte ("req42") and 149-byte real request_ids are redacted from display labels
+	// in BOTH window and full_retention scopes while custom provider remains intact.
+	for _, scopeMode := range []string{sessionScopeWindow, sessionScopeFullRetention} {
+		detailComp, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+			SessionRef: ref,
+			Section:    sessionSectionComposition,
+			ScopeMode:  scopeMode,
+		})
+		if err != nil {
+			t.Fatalf("%s composition detail: %v", scopeMode, err)
+		}
+		foundCustomProvider := false
+		for _, row := range detailComp.Composition {
+			if strings.Contains(row.Label, "req42") ||
+				strings.Contains(row.Account, "req42") ||
+				strings.Contains(row.Label, longReqID) ||
+				strings.Contains(row.Account, longReqID) {
+				t.Fatalf("%s scope leaked raw request_id into session composition row: %+v", scopeMode, row)
+			}
+			if row.Dimension == "credential" && row.Provider == "my-custom-provider" {
+				foundCustomProvider = true
+			}
+		}
+		if !foundCustomProvider {
+			t.Fatalf("%s scope expected custom provider label to be preserved, got %+v", scopeMode, detailComp.Composition)
+		}
+	}
+
+	// Updating model_prices must invalidate cached full_retention with ErrSessionExpired (409).
+	if err := st.SaveModelPrices(ctx, map[string]store.ModelPrice{
+		"gpt-5": {Prompt: 4, Completion: 12, PromptConfigured: true, CompletionConfigured: true},
+	}); err != nil {
+		t.Fatalf("SaveModelPrices update: %v", err)
+	}
+	if _, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: ref,
+		Section:    sessionSectionTree,
+		ScopeMode:  sessionScopeFullRetention,
+	}); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expected ErrSessionExpired after price mutation, got %v", err)
+	}
+
+	// Re-acquire snapshot, then delete an event row: full_retention must expire with ErrSessionExpired.
+	listResp2, err := svc.AnalyticsSessions(ctx, AnalyticsSessionsRequest{FromMS: &fromMS, ToMS: &toMS})
+	if err != nil || len(listResp2.Rows) != 1 {
+		t.Fatalf("AnalyticsSessions #2 failed: err=%v", err)
+	}
+	delRes, err := st.SQLDB().ExecContext(ctx, `delete from usage_events where id = (select max(id) from usage_events)`)
+	if err != nil {
+		t.Fatalf("delete usage_event: %v", err)
+	}
+	if n, _ := delRes.RowsAffected(); n != 1 {
+		t.Fatalf("expected 1 deleted usage_event row, got %d", n)
+	}
+	if _, err := svc.AnalyticsSessionDetail(ctx, AnalyticsSessionDetailRequest{
+		SessionRef: listResp2.Rows[0].Ref,
+		Section:    sessionSectionTree,
+		ScopeMode:  sessionScopeFullRetention,
+	}); !errors.Is(err, ErrSessionExpired) {
+		t.Fatalf("expected ErrSessionExpired after retention delete, got %v", err)
+	}
+}
+
+func TestCubeBucketMSHandlesSantiagoAndLordHoweDST(t *testing.T) {
+	if santiago, err := time.LoadLocation("America/Santiago"); err == nil {
+		// 2025-09-07 skips 00:00 -> 01:00 (-03:00 = 04:00Z).
+		ts := time.Date(2025, 9, 7, 1, 30, 0, 0, santiago).UnixMilli()
+		want := time.Date(2025, 9, 7, 1, 0, 0, 0, santiago).UnixMilli()
+		if got := cubeBucketMS(ts, cubeGranularityDay, santiago); got != want {
+			t.Fatalf("Santiago midnight spring-forward day bucket = %d, want %d", got, want)
+		}
+	}
+	if lordHowe, err := time.LoadLocation("Australia/Lord_Howe"); err == nil {
+		// Fall-back: 2025-04-05T15:15:00Z (01:45 +10:30) stays in [15:00Z, 15:30Z), separate from 14:00Z (+11:00).
+		fbTS := time.Date(2025, 4, 5, 15, 15, 0, 0, time.UTC).UnixMilli()
+		fbWant := time.Date(2025, 4, 5, 15, 0, 0, 0, time.UTC).UnixMilli()
+		if got := cubeBucketMS(fbTS, cubeGranularityHour, lordHowe); got != fbWant {
+			t.Fatalf("Lord Howe fall-back hour bucket = %s, want %s", time.UnixMilli(got).UTC(), time.UnixMilli(fbWant).UTC())
+		}
+		// Spring-forward: 2025-10-04T15:40:00Z (02:40 +11:00) starts at real 15:30Z, not phantom 15:00Z.
+		sfTS := time.Date(2025, 10, 4, 15, 40, 0, 0, time.UTC).UnixMilli()
+		sfWant := time.Date(2025, 10, 4, 15, 30, 0, 0, time.UTC).UnixMilli()
+		if got := cubeBucketMS(sfTS, cubeGranularityHour, lordHowe); got != sfWant {
+			t.Fatalf("Lord Howe spring-forward hour bucket = %s, want %s", time.UnixMilli(got).UTC(), time.UnixMilli(sfWant).UTC())
+		}
 	}
 }

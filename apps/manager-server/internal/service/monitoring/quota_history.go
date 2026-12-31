@@ -143,6 +143,7 @@ type QuotaHistoryCycleItem struct {
 	EffectiveEndMS        int64                           `json:"effective_end_ms"`
 	DurationSeconds       *int64                          `json:"duration_seconds,omitempty"`
 	SnapshotCount         int                             `json:"snapshot_count"`
+	SnapshotCountCapped   bool                            `json:"snapshot_count_capped,omitempty"`
 	FirstObservedAtMS     *int64                          `json:"first_observed_at_ms,omitempty"`
 	LastObservedAtMS      *int64                          `json:"last_observed_at_ms,omitempty"`
 	FirstRemainingPercent *float64                        `json:"first_remaining_percent,omitempty"`
@@ -199,15 +200,7 @@ type quotaHistoryCursor struct {
 	Truncated    bool    `json:"tr,omitempty"`
 }
 
-func encodeQuotaHistoryCursor(fromMS, toMS int64, remainingIDs []int64, truncated bool) string {
-	if len(remainingIDs) == 0 {
-		return ""
-	}
-	if len(remainingIDs) > maxQuotaHistoryCursorIDs {
-		remainingIDs = remainingIDs[:maxQuotaHistoryCursorIDs]
-	}
-	// Compact binary zigzag-delta varint encoding + zlib so up to 20,000 cycle IDs fit
-	// comfortably inside maxQuotaHistoryCursorBytes (~4-10 KiB) in one atomic snapshot.
+func encodeQuotaHistoryCursorV1(fromMS, toMS int64, remainingIDs []int64, truncated bool) (string, error) {
 	versionByte := quotaHistoryCursorBinaryVersion1
 	if truncated {
 		versionByte = quotaHistoryCursorBinaryVersion1Trunc
@@ -227,16 +220,36 @@ func encodeQuotaHistoryCursor(fromMS, toMS int64, remainingIDs []int64, truncate
 	zw := zlib.NewWriter(&buf)
 	if _, err := zw.Write(raw); err != nil {
 		_ = zw.Close()
-		return ""
+		return "", err
 	}
 	if err := zw.Close(); err != nil {
-		return ""
+		return "", err
 	}
-	compressed := buf.Bytes()
-	if len(compressed) > maxQuotaHistoryCursorBytes {
-		return ""
+	return base64.RawURLEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+func encodeQuotaHistoryCursor(fromMS, toMS int64, remainingIDs []int64, truncated bool) (string, bool, error) {
+	if len(remainingIDs) > maxQuotaHistoryCursorIDs {
+		remainingIDs = remainingIDs[:maxQuotaHistoryCursorIDs]
+		truncated = true
 	}
-	return base64.RawURLEncoding.EncodeToString(compressed)
+	if len(remainingIDs) == 0 {
+		return "", truncated, nil
+	}
+	for {
+		encoded, err := encodeQuotaHistoryCursorV1(fromMS, toMS, remainingIDs, truncated)
+		if err != nil {
+			return "", truncated, err
+		}
+		if len(encoded) <= maxQuotaHistoryCursorBytes {
+			return encoded, truncated, nil
+		}
+		if len(remainingIDs) == 1 {
+			return "", true, errors.New("quota history cursor exceeds byte budget")
+		}
+		remainingIDs = remainingIDs[:len(remainingIDs)/2]
+		truncated = true
+	}
 }
 
 func decodeQuotaHistoryCursor(encoded string) (*quotaHistoryCursor, error) {
@@ -564,9 +577,10 @@ func (s *Service) quotaHistory(ctx context.Context, req QuotaHistoryRequest) (Qu
 			ActualStartMS:         rec.Cycle.ActualStartMS,
 			ActualEndMS:           rec.Cycle.ActualEndMS,
 			EffectiveEndMS:        effEnd,
-			DurationSeconds:       rec.Cycle.DurationSeconds,
-			SnapshotCount:         rec.SnapshotCount,
-			FirstObservedAtMS:     rec.FirstObservedAtMS,
+		DurationSeconds:       rec.Cycle.DurationSeconds,
+		SnapshotCount:         rec.SnapshotCount,
+		SnapshotCountCapped:   rec.SnapshotCountCapped,
+		FirstObservedAtMS:     rec.FirstObservedAtMS,
 			LastObservedAtMS:      rec.LastObservedAtMS,
 			FirstRemainingPercent: rec.FirstRemainingPercent,
 			LastRemainingPercent:  rec.LastRemainingPercent,
@@ -607,11 +621,16 @@ func (s *Service) quotaHistory(ctx context.Context, req QuotaHistoryRequest) (Qu
 		items = append(items, item)
 	}
 	resp.Cycles = items
-	resp.HasMore = page.HasMore
 	resp.CyclesTruncated = page.CyclesTruncated || (cursor != nil && cursor.Truncated)
 	if page.HasMore && len(page.RemainingCycleIDs) > 0 {
-		resp.NextCursor = encodeQuotaHistoryCursor(fromMS, toMS, page.RemainingCycleIDs, resp.CyclesTruncated)
+		encodedCursor, cursorTruncated, cursorErr := encodeQuotaHistoryCursor(fromMS, toMS, page.RemainingCycleIDs, resp.CyclesTruncated)
+		if cursorErr != nil {
+			return QuotaHistoryResponse{}, cursorErr
+		}
+		resp.NextCursor = encodedCursor
+		resp.CyclesTruncated = resp.CyclesTruncated || cursorTruncated
 	}
+	resp.HasMore = resp.NextCursor != ""
 	var detailCycle *quotasnapshotrepo.HistoryCycleRecord
 	if req.DetailCycleID > 0 {
 		for i := range page.Cycles {
@@ -708,6 +727,11 @@ func buildHistoryAccountScopes(
 		scopes = append(scopes, quotasnapshotrepo.HistoryAccountScope{AccountKey: trimmed})
 	}
 	for _, anc := range lineageScope.Ancestors {
+		if anc.ExactProvider != "" {
+			// History-only ExactProvider lineage links bind raw usage events by exact
+			// physical provenance; quota snapshots do not carry equivalent provenance.
+			continue
+		}
 		ancKey, ok := anc.AccountKey()
 		if !ok || strings.TrimSpace(ancKey) == "" || strings.TrimSpace(ancKey) == strings.TrimSpace(canonicalKey) {
 			continue
@@ -833,7 +857,7 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 	}
 	db := s.store.SQLDB()
 	if db == nil {
-		return physicalKey, account, true, nil
+		return "", QuotaHistoryAccountTarget{}, false, errors.New("quota history database unavailable")
 	}
 	authFile := strings.TrimSpace(account.AuthFileSnapshot)
 	if authFile == "" {
@@ -855,10 +879,7 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", QuotaHistoryAccountTarget{}, false, ctxErr
-		}
-		return "", QuotaHistoryAccountTarget{}, false, nil
+		return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("begin physical account verification: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -926,10 +947,7 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", QuotaHistoryAccountTarget{}, false, ctxErr
-		}
-		return "", QuotaHistoryAccountTarget{}, false, nil
+		return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("query physical account verification: %w", err)
 	}
 	defer rows.Close()
 
@@ -1016,25 +1034,23 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 			&c.authIndex,
 			&c.authProvider,
 		); scanErr != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return "", QuotaHistoryAccountTarget{}, false, ctxErr
-			}
-			return "", QuotaHistoryAccountTarget{}, false, nil
+			return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("scan physical account verification: %w", scanErr)
 		}
 		if !admitRow(c) {
 			return "", QuotaHistoryAccountTarget{}, false, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", QuotaHistoryAccountTarget{}, false, ctxErr
-		}
-		return "", QuotaHistoryAccountTarget{}, false, nil
+		return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("iterate physical account verification: %w", err)
 	}
 	rows.Close()
 
+	retainedEvidenceExists, err := hasRetainedEvidenceTable(ctx, tx)
+	if err != nil {
+		return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("check retained identity evidence table: %w", err)
+	}
 	// Also inspect retained identity evidence that survives raw usage_events archive deletion.
-	if hasRetainedEvidenceTable(ctx, tx) {
+	if retainedEvidenceExists {
 		evWhere := make([]string, 0, 4)
 		evArgs := make([]any, 0, 4)
 		if authFile != "" {
@@ -1067,19 +1083,13 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 			from `+usageevent.CodexLegacyIdentityEvidenceTable+` ev
 			where `+strings.Join(evWhere, " and "), evArgs...)
 			if evErr != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return "", QuotaHistoryAccountTarget{}, false, ctxErr
-				}
-				return "", QuotaHistoryAccountTarget{}, false, nil
+				return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("query retained identity evidence: %w", evErr)
 			}
 			for evRows.Next() {
 				var evFile, evIndex, evProvider, evAuthProvider, evAccountID, evProjectID, evAccountSnap string
 				if scanErr := evRows.Scan(&evFile, &evIndex, &evProvider, &evAuthProvider, &evAccountID, &evProjectID, &evAccountSnap); scanErr != nil {
 					evRows.Close()
-					if ctxErr := ctx.Err(); ctxErr != nil {
-						return "", QuotaHistoryAccountTarget{}, false, ctxErr
-					}
-					return "", QuotaHistoryAccountTarget{}, false, nil
+					return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("scan retained identity evidence: %w", scanErr)
 				}
 				evKey, _ := usageidentity.AccountKey(usageidentity.Fields{
 					AuthFileSnapshot:      evFile,
@@ -1103,10 +1113,7 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 			}
 			if err := evRows.Err(); err != nil {
 				evRows.Close()
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return "", QuotaHistoryAccountTarget{}, false, ctxErr
-				}
-				return "", QuotaHistoryAccountTarget{}, false, nil
+				return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("iterate retained identity evidence: %w", err)
 			}
 			evRows.Close()
 		}
@@ -1121,19 +1128,16 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 		return "", QuotaHistoryAccountTarget{}, false, nil
 	}
 
-	rawArchivedOrPruned := hasDeletedOrPrunedRawUsageEvents(ctx, tx)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return "", QuotaHistoryAccountTarget{}, false, ctxErr
+	rawArchivedOrPruned, err := hasDeletedOrPrunedRawUsageEvents(ctx, tx)
+	if err != nil {
+		return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("check raw retention state: %w", err)
 	}
 	if rawArchivedOrPruned {
 		// Retained identity evidence (usage_codex_legacy_identity_evidence_v1) only captures
 		// rows carrying BOTH a physical file and a non-empty auth_index. Once any raw events
 		// have been archived or pruned, a file-only or index-only locator cannot rule out an
 		// archived conflicting account even if one surviving row remains live -> fail closed!
-		if authFile == "" || authIndex == "" || !hasRetainedEvidenceTable(ctx, tx) {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return "", QuotaHistoryAccountTarget{}, false, ctxErr
-			}
+		if authFile == "" || authIndex == "" || !retainedEvidenceExists {
 			return "", QuotaHistoryAccountTarget{}, false, nil
 		}
 	}
@@ -1182,10 +1186,10 @@ func (s *Service) verifyAndResolvePhysicalAccountKey(
 			}
 			legacyKey, allowed, legacyErr := usageevent.ResolveCodexLegacyAccountKey(ctx, tx, checkFields)
 			if legacyErr != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return "", QuotaHistoryAccountTarget{}, false, ctxErr
+				if isMissingOptionalTableErr(legacyErr, "usage_monitoring_rollup_state") {
+					return "", QuotaHistoryAccountTarget{}, false, nil
 				}
-				return "", QuotaHistoryAccountTarget{}, false, nil
+				return "", QuotaHistoryAccountTarget{}, false, fmt.Errorf("resolve codex legacy account key: %w", legacyErr)
 			}
 			if !allowed {
 				return "", QuotaHistoryAccountTarget{}, false, nil
@@ -1458,8 +1462,29 @@ func buildCycleAccountWindowQueries(
 	}
 	for _, anc := range lineageScope.Ancestors {
 		ancFrom, ancTo, intersects := anc.IntersectsRange(fromMS, toMS)
+		if !intersects {
+			continue
+		}
+		if anc.ExactProvider != "" {
+			if lineageScope.Ambiguous ||
+				anc.LineageKey == "" ||
+				anc.ValidFromMS == nil ||
+				anc.ValidUntilMS == nil ||
+				strings.TrimSpace(anc.FileName) == "" ||
+				strings.TrimSpace(anc.AuthIndex) == "" {
+				continue
+			}
+			loc := historyEvidenceScope(anc)
+			queries = append(queries, store.AccountWindowUsageQuery{
+				RequestIndex: requestIndex,
+				FromMS:       ancFrom,
+				ToMS:         ancTo,
+				HistoryScope: &loc,
+			})
+			continue
+		}
 		ancKey, ok := anc.AccountKey()
-		if !intersects || !ok || strings.TrimSpace(ancKey) == "" || strings.TrimSpace(ancKey) == strings.TrimSpace(canonicalAccountKey) {
+		if !ok || strings.TrimSpace(ancKey) == "" || strings.TrimSpace(ancKey) == strings.TrimSpace(canonicalAccountKey) {
 			continue
 		}
 		fields := anc.IdentityFields()
@@ -1516,8 +1541,17 @@ func (s *Service) loadQuotaHistoryCycleUsage(
 	var stats []store.AccountWindowModelStat
 	if len(queries) > 0 {
 		var available bool
-		stats, available = s.monitoringReader.AccountWindowStats(ctx, queries)
-		if !available {
+		var monErr error
+		stats, _, available, monErr = s.store.UsageMonitoringAccountWindowStats(ctx, queries)
+		if monErr != nil && !isMissingOptionalTableErr(
+			monErr,
+			"usage_monitoring_rollup_state",
+			"usage_monitoring_event_projection_v1",
+			"usage_monitoring_account_daily_rollups_v1",
+		) {
+			return nil, nil, nil, monErr
+		}
+		if !available || monErr != nil {
 			var err error
 			stats, err = s.store.AccountWindowModelStats(ctx, queries)
 			if err != nil {
@@ -1623,10 +1657,9 @@ func (s *Service) loadQuotaHistoryCycleUsage(
 				maxQuotaDetailCycleEvents,
 			)
 			if exactErr != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, nil, nil, ctxErr
-				}
-			} else if !truncated && int64(len(exactEvents)) == agg.requests {
+				return nil, nil, nil, exactErr
+			}
+			if !truncated && int64(len(exactEvents)) == agg.requests {
 				usageByID[rec.Cycle.ID] = buildUsageBucket(exactEvents)
 				continue
 			}
@@ -1812,7 +1845,7 @@ func readProjectionCoverageStateTx(ctx context.Context, tx *sql.Tx) (coverageEve
 		from usage_monitoring_rollup_state
 		where rollup_name = ?`, usagemonitoring.ProjectionRollupName).Scan(&schemaVersion, &coverage)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) || isMissingProjectionTableErr(err) {
+		if errors.Is(err, sql.ErrNoRows) || isMissingOptionalTableErr(err, "usage_monitoring_rollup_state") {
 			return 0, 0, false, false, nil
 		}
 		return 0, 0, false, false, err
@@ -1827,12 +1860,32 @@ func readProjectionCoverageStateTx(ctx context.Context, tx *sql.Tx) (coverageEve
 	return coverage, latestID, true, coverage >= latestID, nil
 }
 
-func isMissingProjectionTableErr(err error) bool {
-	if err == nil {
+func isMissingOptionalTableErr(err error, allowedTables ...string) bool {
+	if err == nil || len(allowedTables) == 0 {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no such table")
+	const marker = "no such table:"
+	idx := strings.Index(msg, marker)
+	if idx < 0 {
+		return false
+	}
+	rest := strings.TrimSpace(msg[idx+len(marker):])
+	if rest == "" {
+		return false
+	}
+	end := strings.IndexAny(rest, " \t\r\n,);:")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	rest = strings.Trim(rest, "`\"'[]")
+	rest = strings.TrimPrefix(rest, "main.")
+	for _, allowed := range allowedTables {
+		if rest == strings.ToLower(strings.TrimSpace(allowed)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) loadCycleDetailEvents(
@@ -1877,9 +1930,16 @@ func (s *Service) loadCycleDetailEvents(
 	if err != nil {
 		return nil, false, err
 	}
-	coalesced := usageevent.CoalesceLineageAccountWindows(resolvedQueries)
+	ordinaryQueries, historyQueries := usageevent.SplitHistoryAccountWindows(resolvedQueries)
+	coalesced := usageevent.CoalesceLineageAccountWindows(ordinaryQueries)
 	intervals := collectCoalescedDetailIntervals(coalesced)
-	if len(intervals) == 0 {
+	strictHistoryLocators := make(usageevent.CredentialScopeFilter, 0, len(historyQueries))
+	for _, hq := range historyQueries {
+		if hq.HistoryScope != nil {
+			strictHistoryLocators = append(strictHistoryLocators, *hq.HistoryScope)
+		}
+	}
+	if len(intervals) == 0 && len(strictHistoryLocators) == 0 {
 		return nil, false, nil
 	}
 
@@ -1907,15 +1967,15 @@ func (s *Service) loadCycleDetailEvents(
 		failedInt int,
 		inputTokens, outputTokens, reasoningTokens, rawCachedTokens, rawCacheTokens, cacheReadTokens, cacheCreationTokens, totalTokens int64,
 	) bool {
+		if _, dup := seenEventID[eventID]; dup {
+			return true
+		}
+		seenEventID[eventID] = struct{}{}
 		rawScanned++
 		if rawScanned > rawScanBudget {
 			truncated = true
 			return false
 		}
-		if _, dup := seenEventID[eventID]; dup {
-			return true
-		}
-		seenEventID[eventID] = struct{}{}
 		billingModelValue := firstNonEmptyTrimmed(resolvedModel, analyticsModel)
 		statRow := store.AccountWindowModelStat{
 			Model:        analyticsModel,
@@ -1990,7 +2050,7 @@ func (s *Service) loadCycleDetailEvents(
 	}
 
 	projModelSQL, projModelArgs := buildScopeModelSQLPreFilter("p.analytics_model", "coalesce(p.resolved_model, '')", scope)
-	if projAvailable {
+	if projAvailable && len(intervals) > 0 {
 		predSQL, predArgs := buildIntervalSQLPredicate("p.account_key", "p.timestamp_ms", intervals)
 		args := make([]any, 0, len(predArgs)+len(projModelArgs)+2)
 		args = append(args, coverageEventID)
@@ -2012,80 +2072,148 @@ func (s *Service) loadCycleDetailEvents(
 		order by p.timestamp_ms asc, p.event_id asc
 		limit ?`, args...)
 		if err != nil {
-			return nil, false, err
-		}
-		for rows.Next() {
-			var eventID, tsMS int64
-			var requestedModel, analyticsModel, resolvedModel, serviceTier string
-			var failedInt int
-			var inTok, outTok, reasTok, rawCachedTok, rawCacheTok, readTok, createTok, totalTok int64
-			if err := rows.Scan(
-				&eventID, &tsMS, &requestedModel, &analyticsModel, &resolvedModel, &serviceTier, &failedInt,
-				&inTok, &outTok, &reasTok, &rawCachedTok, &rawCacheTok, &readTok, &createTok, &totalTok,
-			); err != nil {
+			if isMissingOptionalTableErr(err, "usage_monitoring_event_projection_v1") {
+				projAvailable = false
+				projectionComplete = false
+				coverageEventID = 0
+			} else {
+				return nil, false, err
+			}
+		} else {
+			for rows.Next() {
+				var eventID, tsMS int64
+				var requestedModel, analyticsModel, resolvedModel, serviceTier string
+				var failedInt int
+				var inTok, outTok, reasTok, rawCachedTok, rawCacheTok, readTok, createTok, totalTok int64
+				if err := rows.Scan(
+					&eventID, &tsMS, &requestedModel, &analyticsModel, &resolvedModel, &serviceTier, &failedInt,
+					&inTok, &outTok, &reasTok, &rawCachedTok, &rawCacheTok, &readTok, &createTok, &totalTok,
+				); err != nil {
+					rows.Close()
+					return nil, false, err
+				}
+				if !scanRow(eventID, tsMS, requestedModel, analyticsModel, resolvedModel, serviceTier, failedInt,
+					inTok, outTok, reasTok, rawCachedTok, rawCacheTok, readTok, createTok, totalTok) {
+					break
+				}
+			}
+			if err := rows.Err(); err != nil {
 				rows.Close()
 				return nil, false, err
 			}
-			if !scanRow(eventID, tsMS, requestedModel, analyticsModel, resolvedModel, serviceTier, failedInt,
-				inTok, outTok, reasTok, rawCachedTok, rawCacheTok, readTok, createTok, totalTok) {
-				break
-			}
-		}
-		if err := rows.Err(); err != nil {
 			rows.Close()
-			return nil, false, err
 		}
-		rows.Close()
 	}
 
-	if !truncated && (!projAvailable || !projectionComplete) {
+	needOrdinaryRaw := len(intervals) > 0 && (!projAvailable || !projectionComplete)
+	needStrictHistoryRaw := len(strictHistoryLocators) > 0
+	if !truncated && (needOrdinaryRaw || needStrictHistoryRaw) {
 		remainingRaw := rawScanBudget - rawScanned
 		if remainingRaw <= 0 {
 			remainingRaw = 1
 		}
-		minIntervalFrom, maxIntervalTo := intervalEnvelope(intervals, fromMS, toMS)
 		rawIdentity := usageidentity.SQLAccountKeyExpression("e")
-		minRawID := int64(0)
-		preferPrimaryKeyTail := false
-		if projAvailable {
-			minRawID = coverageEventID
-			if latestEventID >= coverageEventID && latestEventID-coverageEventID <= maxQuotaProjectionTailScanIDSpan {
-				preferPrimaryKeyTail = true
-			}
-		}
-		tsExpr := "e.timestamp_ms"
-		if preferPrimaryKeyTail {
-			// Unary + suppresses idx_usage_events_timestamp so SQLite scans the bounded PK tail (e.id > coverageEventID).
-			tsExpr = "+e.timestamp_ms"
-		}
-		predSQL, predArgs := buildIntervalSQLPredicate(rawIdentity, tsExpr, intervals)
 		rawRequestedExpr := usageidentity.SQLEffectiveRequestedModelExpression("e.model", "e.requested_model")
 		rawModelExpr := usageidentity.SQLRequestAnalyticsModelExpression("e.model", "e.requested_model")
 		rawModelSQL, rawModelArgs := buildScopeModelSQLPreFilter(rawModelExpr, "coalesce(e.resolved_model, '')", scope)
-		args := make([]any, 0, len(predArgs)+len(rawModelArgs)+4)
-		args = append(args, minRawID, minIntervalFrom, maxIntervalTo)
-		args = append(args, predArgs...)
 		whereModel := ""
 		if rawModelSQL != "" {
 			whereModel = " and " + rawModelSQL
-			args = append(args, rawModelArgs...)
 		}
-		args = append(args, remainingRaw+1)
-		rawRows, err := tx.QueryContext(ctx, `select
-			e.id, e.timestamp_ms,
-			`+rawRequestedExpr+`,
-			`+rawModelExpr+`,
-			coalesce(e.resolved_model, ''), coalesce(e.service_tier, ''), coalesce(e.failed, 0),
-			coalesce(e.normalized_total_input_tokens, e.input_tokens, 0),
-			coalesce(e.output_tokens, 0), coalesce(e.reasoning_tokens, 0),
-			coalesce(e.cached_tokens, 0), coalesce(e.cache_tokens, 0),
-			coalesce(e.cache_read_tokens, 0), coalesce(e.cache_creation_tokens, 0),
-			coalesce(e.total_tokens, 0)
-		from usage_events e
-		where e.id > ? and `+tsExpr+` >= ? and `+tsExpr+` < ?
-			and `+predSQL+whereModel+`
-		order by `+tsExpr+` asc, e.id asc
-		limit ?`, args...)
+
+		var rawQuery string
+		var args []any
+		if !needStrictHistoryRaw {
+			minIntervalFrom, maxIntervalTo := intervalEnvelope(intervals, fromMS, toMS)
+			minRawID := int64(0)
+			preferPrimaryKeyTail := false
+			if projAvailable {
+				minRawID = coverageEventID
+				if latestEventID >= coverageEventID && latestEventID-coverageEventID <= maxQuotaProjectionTailScanIDSpan {
+					preferPrimaryKeyTail = true
+				}
+			}
+			tsExpr := "e.timestamp_ms"
+			if preferPrimaryKeyTail {
+				// Unary + suppresses idx_usage_events_timestamp so SQLite scans the bounded PK tail (e.id > coverageEventID).
+				tsExpr = "+e.timestamp_ms"
+			}
+			predSQL, predArgs := buildIntervalSQLPredicate(rawIdentity, tsExpr, intervals)
+			args = make([]any, 0, len(predArgs)+len(rawModelArgs)+4)
+			args = append(args, minRawID, minIntervalFrom, maxIntervalTo)
+			args = append(args, predArgs...)
+			args = append(args, rawModelArgs...)
+			args = append(args, remainingRaw+1)
+			rawQuery = `select
+				e.id, e.timestamp_ms,
+				` + rawRequestedExpr + `,
+				` + rawModelExpr + `,
+				coalesce(e.resolved_model, ''), coalesce(e.service_tier, ''), coalesce(e.failed, 0),
+				coalesce(e.normalized_total_input_tokens, e.input_tokens, 0),
+				coalesce(e.output_tokens, 0), coalesce(e.reasoning_tokens, 0),
+				coalesce(e.cached_tokens, 0), coalesce(e.cache_tokens, 0),
+				coalesce(e.cache_read_tokens, 0), coalesce(e.cache_creation_tokens, 0),
+				coalesce(e.total_tokens, 0)
+			from usage_events e
+			where e.id > ? and ` + tsExpr + ` >= ? and ` + tsExpr + ` < ?
+				and ` + predSQL + whereModel + `
+			order by ` + tsExpr + ` asc, e.id asc
+			limit ?`
+		} else {
+			// Strict history-only lineage branches must scan raw usage_events across [fromMS, toMS)
+			// using exact physical/provider matching and read-time link/revision fences, even when
+			// projection already covers ordinary account keys.
+			ordinaryPredSQL := "0"
+			var ordinaryPredArgs []any
+			if len(intervals) > 0 {
+				ordinaryPredSQL, ordinaryPredArgs = buildIntervalSQLPredicate(rawIdentity, "e.timestamp_ms", intervals)
+			}
+			strictConds, strictArgs := strictHistoryLocators.AppendEventConditions("e.", nil, nil)
+			strictPredSQL := strings.Join(strictConds, " and ")
+
+			minOrdinaryID := int64(0)
+			if projAvailable {
+				minOrdinaryID = coverageEventID
+			}
+			branchClauses := make([]string, 0, 2)
+			branchArgs := make([]any, 0, len(ordinaryPredArgs)*2+len(strictArgs)+1)
+			if needOrdinaryRaw {
+				branchClauses = append(branchClauses, `(e.id > ? and `+ordinaryPredSQL+`)`)
+				branchArgs = append(branchArgs, minOrdinaryID)
+				branchArgs = append(branchArgs, ordinaryPredArgs...)
+			}
+			if len(intervals) > 0 {
+				branchClauses = append(branchClauses, `((`+strictPredSQL+`) and not `+ordinaryPredSQL+`)`)
+				branchArgs = append(branchArgs, strictArgs...)
+				branchArgs = append(branchArgs, ordinaryPredArgs...)
+			} else {
+				branchClauses = append(branchClauses, `(`+strictPredSQL+`)`)
+				branchArgs = append(branchArgs, strictArgs...)
+			}
+
+			args = make([]any, 0, 2+len(branchArgs)+len(rawModelArgs)+1)
+			args = append(args, fromMS, toMS)
+			args = append(args, branchArgs...)
+			args = append(args, rawModelArgs...)
+			args = append(args, remainingRaw+1)
+			rawQuery = `select
+				e.id, e.timestamp_ms,
+				` + rawRequestedExpr + `,
+				` + rawModelExpr + `,
+				coalesce(e.resolved_model, ''), coalesce(e.service_tier, ''), coalesce(e.failed, 0),
+				coalesce(e.normalized_total_input_tokens, e.input_tokens, 0),
+				coalesce(e.output_tokens, 0), coalesce(e.reasoning_tokens, 0),
+				coalesce(e.cached_tokens, 0), coalesce(e.cache_tokens, 0),
+				coalesce(e.cache_read_tokens, 0), coalesce(e.cache_creation_tokens, 0),
+				coalesce(e.total_tokens, 0)
+			from usage_events e
+			where e.timestamp_ms >= ? and e.timestamp_ms < ?
+				and (` + strings.Join(branchClauses, " or ") + `)` + whereModel + `
+			order by e.timestamp_ms asc, e.id asc
+			limit ?`
+		}
+
+		rawRows, err := tx.QueryContext(ctx, rawQuery, args...)
 		if err != nil {
 			return nil, false, err
 		}
@@ -2192,42 +2320,54 @@ func buildScopeModelSQLPreFilter(analyticsExpr, resolvedExpr string, scope Accou
 	return "", nil
 }
 
-func hasRetainedEvidenceTable(ctx context.Context, tx *sql.Tx) bool {
+func quotaHistoryTableExists(ctx context.Context, tx *sql.Tx, tableName string) (bool, error) {
 	var exists int
 	if err := tx.QueryRowContext(ctx, `select exists(
 		select 1 from sqlite_master where type = 'table' and name = ?
-	)`, usageevent.CodexLegacyIdentityEvidenceTable).Scan(&exists); err != nil {
-		return false
+	)`, tableName).Scan(&exists); err != nil {
+		return false, err
 	}
-	return exists != 0
+	return exists != 0, nil
 }
 
-func hasDeletedOrPrunedRawUsageEvents(ctx context.Context, tx *sql.Tx) bool {
-	var deleted int
-	if err := tx.QueryRowContext(ctx, `select exists(
-		select 1 from sqlite_master where type = 'table' and name = 'usage_archive_deleted_coverage_daily'
-	)`).Scan(&deleted); err == nil && deleted != 0 {
+func hasRetainedEvidenceTable(ctx context.Context, tx *sql.Tx) (bool, error) {
+	return quotaHistoryTableExists(ctx, tx, usageevent.CodexLegacyIdentityEvidenceTable)
+}
+
+func hasDeletedOrPrunedRawUsageEvents(ctx context.Context, tx *sql.Tx) (bool, error) {
+	deletedExists, err := quotaHistoryTableExists(ctx, tx, "usage_archive_deleted_coverage_daily")
+	if err != nil {
+		return false, err
+	}
+	if deletedExists {
 		var hasDeletedRows int
 		if err := tx.QueryRowContext(ctx, `select exists(
 			select 1 from usage_archive_deleted_coverage_daily limit 1
-		)`).Scan(&hasDeletedRows); err == nil && hasDeletedRows != 0 {
-			return true
+		)`).Scan(&hasDeletedRows); err != nil {
+			return false, err
+		}
+		if hasDeletedRows != 0 {
+			return true, nil
 		}
 	}
-	var pruned int
-	if err := tx.QueryRowContext(ctx, `select exists(
-		select 1 from sqlite_master where type = 'table' and name = 'usage_monitoring_rollup_state'
-	)`).Scan(&pruned); err == nil && pruned != 0 {
+	rollupStateExists, err := quotaHistoryTableExists(ctx, tx, "usage_monitoring_rollup_state")
+	if err != nil {
+		return false, err
+	}
+	if rollupStateExists {
 		var hasPruned int
 		if err := tx.QueryRowContext(ctx, `select exists(
 			select 1 from usage_monitoring_rollup_state
 			where coverage_event_id > coalesce((select max(id) from usage_events), 0)
 			limit 1
-		)`).Scan(&hasPruned); err == nil && hasPruned != 0 {
-			return true
+		)`).Scan(&hasPruned); err != nil {
+			return false, err
+		}
+		if hasPruned != 0 {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 var (
