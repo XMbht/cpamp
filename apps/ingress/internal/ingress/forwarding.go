@@ -381,6 +381,9 @@ func isHexNumberLabel(value string) bool {
 		return false
 	}
 	rest := value[2:]
+	if rest == "" {
+		return false
+	}
 	for index := range len(rest) {
 		ch := rest[index]
 		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
