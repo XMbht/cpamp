@@ -373,6 +373,7 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
           provider: usage.filters.provider,
           credential: usage.filters.credential,
           apiKeyHash: usage.filters.apiKeyHash,
+          apiKeyHashes: usage.filters.apiKeyHashes,
           clientCategory: usage.filters.clientCategory,
         }}
         apiKeyKeyword={usage.filters.apiKeyKeyword}
@@ -393,6 +394,7 @@ export function InsightsTab({ usage, onInspectEntity }: InsightsTabProps) {
           model: usage.filters.model,
           provider: usage.filters.provider,
           apiKeyHash: usage.filters.apiKeyHash,
+          apiKeyHashes: usage.filters.apiKeyHashes,
         }}
         onNodeClick={handleSankeyNodeClick}
       />

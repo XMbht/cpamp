@@ -8,6 +8,7 @@
     "--rank-color": "features/dashboard/components/TrafficOverviewCard.tsx, features/usage-analytics/UsageAnalyticsPage.tsx: rank bar inline style",
     "--rank-share": "features/dashboard/components/TrafficOverviewCard.tsx, features/usage-analytics/UsageAnalyticsPage.tsx: rank bar inline style",
     "--secondary-shell-floating-action-height": "components/common/SecondaryScreenShell.tsx: floating action height via setProperty",
-    "--share": "features/dashboard/components/UsageMetricsCard.tsx: rank bar inline style"
+    "--share": "features/dashboard/components/UsageMetricsCard.tsx: rank bar inline style",
+    "--tree-depth": "features/usage-analytics/components/SessionDetailDrawer.tsx: tree indentation inline style"
   }
 }

@@ -19,8 +19,7 @@ import {
   type MonitoringQuotaHistoryCycleItem,
   type MonitoringQuotaHistoryResponse,
 } from '@/services/api/usageService';
-import { formatUsageUsd } from '@/features/usage-analytics/model/cubePivot';
-import { formatCompactNumber, UNAVAILABLE_COST_DISPLAY } from '@/utils/usage';
+import { formatCompactNumber, formatUsageUsd, UNAVAILABLE_COST_DISPLAY } from '@/utils/usage';
 import {
   buildQuotaHistoryDrilldownUrl,
   formatDropPercent,
@@ -628,7 +627,11 @@ export function QuotaHistoryPanel({
                   Math.abs(cycle.scheduled_end_ms - cycle.actual_end_ms) > 60_000))
           );
           const rowTitleParts = [
-            t('quota_history.snapshots_count', { count: cycle.snapshot_count }),
+            t('quota_history.snapshots_count', {
+              count: cycle.snapshot_count_capped
+                ? `${cycle.snapshot_count.toLocaleString()}+`
+                : cycle.snapshot_count,
+            }),
             ...(hasScheduledShift && cycle.scheduled_start_ms && cycle.scheduled_end_ms
               ? [
                   t('quota_history.scheduled_range_inline', {

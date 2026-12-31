@@ -81,6 +81,10 @@ const USAGE_SERVICE_ERROR_CODES = new Set([
   'startup_write_freeze',
   'operation_mismatch',
   'history_stale',
+  'invalid_session_request',
+  'session_query_budget_exceeded',
+  'session_index_preparing',
+  'session_snapshot_expired',
 ]);
 
 export interface UsageServiceApiError extends Error {
@@ -1480,6 +1484,7 @@ export interface MonitoringQuotaHistoryCycleItem {
   effective_end_ms: number;
   duration_seconds?: number | null;
   snapshot_count: number;
+  snapshot_count_capped?: boolean;
   first_observed_at_ms?: number | null;
   last_observed_at_ms?: number | null;
   first_remaining_percent?: number | null;

@@ -22,10 +22,8 @@ import {
   IconSatellite,
   IconShieldCheck,
 } from '@/components/ui/icons';
-import {
-  QuotaHistoryPanel,
-  resolveQuotaHistoryTargetForCubeRow,
-} from '@/features/quota-history';
+import { QuotaHistoryPanel } from '@/features/quota-history';
+import { resolveQuotaHistoryTargetForCubeRow } from '../model/quotaHistoryTarget';
 import type {
   AnalyticsClientCategoryRow,
   AnalyticsClientsResponse,

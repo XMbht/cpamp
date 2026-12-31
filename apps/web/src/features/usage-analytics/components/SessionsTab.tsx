@@ -72,11 +72,13 @@ export function SessionsTab({ state }: { state: ReturnType<typeof useSessions> }
   const attributionRatio = retainedReq > 0 ? attributedReq / retainedReq : null;
   const activeRoots = page?.summary.active_roots ?? 0;
   const avgReqPerRoot = activeRoots > 0 && attributedReq > 0 ? attributedReq / activeRoots : null;
-  const avgCostPerRoot = activeRoots > 0 && totalKnownCost !== null ? totalKnownCost / activeRoots : null;
-
   const totalPricedReq = (root?.priced_requests ?? 0) + (child?.priced_requests ?? 0);
   const totalAttrReq = (root?.requests ?? 0) + (child?.requests ?? 0);
   const hasPartialPricing = totalAttrReq > 0 && totalPricedReq < totalAttrReq;
+  const avgCostPerRoot =
+    activeRoots > 0 && totalKnownCost !== null && !hasPartialPricing
+      ? totalKnownCost / activeRoots
+      : null;
   const totalFailures = (root?.failed_requests ?? 0) + (child?.failed_requests ?? 0);
   const failureRate = totalAttrReq > 0 ? totalFailures / totalAttrReq : 0;
 

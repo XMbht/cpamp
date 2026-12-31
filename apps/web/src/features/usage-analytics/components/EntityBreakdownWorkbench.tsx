@@ -59,6 +59,7 @@ export interface EntityBreakdownWorkbenchProps {
     provider: string;
     credential: string;
     apiKeyHash: string;
+    apiKeyHashes?: string[];
     clientCategory: string;
   };
   apiKeyKeyword: string;
@@ -333,7 +334,7 @@ export function EntityBreakdownWorkbench({
           <span className={styles.workbenchTabLabel} data-testid="workbench-tab-apiKeys">
             <span>{t('usage_analytics.dimension_apiKey')}</span>
             <span className={styles.workbenchTabCount}>{rankings.apiKeys.length}</span>
-            {activeFilters.apiKeyHash !== 'all' ? (
+            {activeFilters.apiKeyHash !== 'all' || (activeFilters.apiKeyHashes?.length ?? 0) > 0 ? (
               <span className={styles.workbenchTabActiveDot} aria-hidden="true" />
             ) : null}
           </span>
@@ -354,6 +355,7 @@ export function EntityBreakdownWorkbench({
     ],
     [
       activeFilters.apiKeyHash,
+      activeFilters.apiKeyHashes,
       activeFilters.clientCategory,
       activeFilters.credential,
       activeFilters.model,
@@ -444,7 +446,11 @@ export function EntityBreakdownWorkbench({
       return activeFilters.provider.toLowerCase() === row.filterValue.toLowerCase();
     }
     if (dim === 'credentials') return activeFilters.credential === row.filterValue;
-    return activeFilters.apiKeyHash.toLowerCase() === row.filterValue.toLowerCase();
+    const targetLower = row.filterValue.toLowerCase();
+    if (activeFilters.apiKeyHashes && activeFilters.apiKeyHashes.length > 0) {
+      return activeFilters.apiKeyHashes.some((hash) => hash.toLowerCase() === targetLower);
+    }
+    return activeFilters.apiKeyHash.toLowerCase() === targetLower;
   };
 
   const activeDimFilterKey:
@@ -466,7 +472,9 @@ export function EntityBreakdownWorkbench({
             ? activeFilters.apiKeyHash
             : activeFilters.clientCategory;
 
-  const isCurrentDimNarrowed = activeDimFilterValue !== 'all';
+  const isCurrentDimNarrowed =
+    activeDimFilterValue !== 'all' ||
+    (activeDim === 'apiKeys' && (activeFilters.apiKeyHashes?.length ?? 0) > 0);
   const isCandidatePreservedDim =
     activeDim === 'models' || activeDim === 'providers' || activeDim === 'credentials';
 
@@ -982,10 +990,16 @@ export function EntityBreakdownWorkbench({
                                 Boolean(cell && cell.calls > 0) &&
                                 !modelCol.isOther &&
                                 Boolean(keyRow.filterValue && modelCol.filterValue);
+                              const keySelected =
+                                activeFilters.apiKeyHashes && activeFilters.apiKeyHashes.length > 0
+                                  ? activeFilters.apiKeyHashes.some(
+                                      (hash) => hash.toLowerCase() === keyRow.filterValue.toLowerCase()
+                                    )
+                                  : activeFilters.apiKeyHash.toLowerCase() ===
+                                    keyRow.filterValue.toLowerCase();
                               const isPairSelected =
                                 clickable &&
-                                activeFilters.apiKeyHash.toLowerCase() ===
-                                  keyRow.filterValue.toLowerCase() &&
+                                keySelected &&
                                 activeFilters.model === modelCol.filterValue;
                               const metricVal = getCellMetricValue(cell);
                               const dynamicIntensity =

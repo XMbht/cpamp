@@ -8,7 +8,6 @@ export {
   formatSegmentInterval,
   formatDropPP,
   hasQuotaHistoryCredentialIdentity,
-  resolveQuotaHistoryTargetForCubeRow,
   formatQuotaDurationHours,
   formatQuotaWindowOptionLabel,
   formatSourcePercent,

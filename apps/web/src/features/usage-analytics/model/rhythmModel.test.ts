@@ -283,10 +283,11 @@ describe('rhythmModel (UA-07 / AC-07)', () => {
     expect(nySpringTimeline[0].bucketEndMs).toBe(nySpringEnd);
     expect(nySpringTimeline[0].bucketEndMs - nySpringTimeline[0].bucketMs).toBe(23 * HOUR_MS);
 
-    // Australia/Lord_Howe 30-min DST fall-back: 2025-04-06 01:45 +10:30 (= 2025-04-05T15:15:00Z)
-    // Server cube.go time.Date(2025, 4, 6, 1, 0, 0, 0, loc) resolves to 2025-04-05T14:00:00Z (+11:00)
+    // Australia/Lord_Howe 30-min DST fall-back: 2025-04-06 02:00 +11:00 -> 01:30 +10:30 at 15:00Z.
+    // Offset-preserving bucketing keeps 15:15Z (01:45 +10:30) in its own distinct segment [15:00Z, 15:30Z)
+    // instead of merging it with 14:00Z (+11:00), followed by 15:30Z (02:00 +10:30).
     const lordHoweTs = Date.UTC(2025, 3, 5, 15, 15, 0);
-    const lordHoweExpectedBucket = Date.UTC(2025, 3, 5, 14, 0, 0);
+    const lordHoweExpectedBucket = Date.UTC(2025, 3, 5, 15, 0, 0);
     const lordHoweNextBucket = Date.UTC(2025, 3, 5, 15, 30, 0);
     const lordHoweTimeline = computeRhythmCoaxialTimeline(
       [
@@ -303,20 +304,17 @@ describe('rhythmModel (UA-07 / AC-07)', () => {
     expect(lordHoweTimeline).toHaveLength(2);
     expect(lordHoweTimeline[0].bucketMs).toBe(lordHoweExpectedBucket);
     expect(lordHoweTimeline[0].bucketEndMs).toBe(lordHoweNextBucket);
-    // 01:45 +10:30 (= 15:15Z) falls strictly inside [14:00Z, 15:30Z) and next slot starts at 15:30Z (no phantom 15:00Z)
     expect(lordHoweTs).toBeGreaterThanOrEqual(lordHoweTimeline[0].bucketMs);
     expect(lordHoweTs).toBeLessThan(lordHoweTimeline[0].bucketEndMs);
     expect(lordHoweTimeline[0].calls).toBe(9);
     expect(lordHoweTimeline[1].bucketMs).toBe(lordHoweNextBucket);
     expect(lordHoweTimeline[1].calls).toBe(4);
 
-
-    // Australia/Lord_Howe 30-min DST spring-forward: 2025-10-04 15:15Z (01:45 +10:30 -> key 14:30Z)
-    // vs 15:40Z (02:40 +11:00 -> key 15:00Z). Bucket 15:00Z must have event interval [15:30Z, 16:00Z),
-    // strictly excluding 15:15Z and emitting next bucket at 16:00Z with no phantom 15:30Z/16:30Z slots.
+    // Australia/Lord_Howe 30-min DST spring-forward: 2025-10-05 02:00 +10:30 -> 02:30 +11:00 at 15:30Z.
+    // Offset-preserving bucketing keys 15:40Z (02:40 +11:00) at 15:30Z ([15:30Z, 16:00Z)), avoiding phantom 15:00Z.
     const lhSpringStart = Date.UTC(2025, 9, 4, 14, 30, 0);
     const lhEvent1 = Date.UTC(2025, 9, 4, 15, 15, 0);
-    const lhSpringKey2 = Date.UTC(2025, 9, 4, 15, 0, 0);
+    const lhSpringKey2 = Date.UTC(2025, 9, 4, 15, 30, 0);
     const lhSpringInterval2Start = Date.UTC(2025, 9, 4, 15, 30, 0);
     const lhEvent2 = Date.UTC(2025, 9, 4, 15, 40, 0);
     const lhSpringKey3 = Date.UTC(2025, 9, 4, 16, 0, 0);
@@ -348,6 +346,24 @@ describe('rhythmModel (UA-07 / AC-07)', () => {
     expect(lhSpringTimeline[2].bucketMs).toBe(lhSpringKey3);
     expect(lhSpringTimeline[2].bucketStartMs).toBe(lhSpringKey3);
     expect(lhSpringTimeline[2].bucketEndMs).toBe(lhSpringKey3 + HOUR_MS);
+
+    // America/Santiago midnight DST spring-forward: 2025-09-07 skips 00:00 -> 01:00 (-03:00 = 04:00Z).
+    const santiagoSpringDay = Date.UTC(2025, 8, 7, 4, 0, 0);
+    const santiagoNextDay = Date.UTC(2025, 8, 8, 3, 0, 0);
+    const santiagoTimeline = computeRhythmCoaxialTimeline(
+      [makeCubeRow(santiagoSpringDay, { CALLS: 7, TOTAL_TOKENS: 700 })],
+      {
+        bounds: { fromMs: santiagoSpringDay + 30 * 60_000, toMs: santiagoNextDay },
+        granularity: 'day',
+        timeZone: 'America/Santiago',
+        nowMs: santiagoNextDay + HOUR_MS,
+      }
+    );
+    expect(santiagoTimeline).toHaveLength(1);
+    expect(santiagoTimeline[0].bucketMs).toBe(santiagoSpringDay);
+    expect(santiagoTimeline[0].bucketEndMs).toBe(santiagoNextDay);
+    expect(santiagoTimeline[0].bucketEndMs - santiagoTimeline[0].bucketMs).toBe(23 * HOUR_MS);
+    expect(santiagoTimeline[0].calls).toBe(7);
 
     // Shared resolved bucket contract: Weekday × Hour extended view must match Coaxial (01:00 = 6, 02:00 = 5, 03:00 = 3)
     const lhWeekday = computeRhythmWeekdayHourExtended(

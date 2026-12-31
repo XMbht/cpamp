@@ -5,7 +5,7 @@ import type {
   AnalyticsCubePricing,
   AnalyticsCubeResponse,
 } from '@/services/api/usageService';
-import { UNAVAILABLE_COST_DISPLAY, formatUsd } from '@/utils/usage';
+import { formatUsageUsd } from '@/utils/usage';
 import {
   formatLocalBucketLabel,
   getLocalBucketStartMs,
@@ -507,31 +507,7 @@ export function formatPartialPricingPercent(
   return pct % 1 === 0 ? `${pct.toFixed(0)}%` : `${pct.toFixed(1)}%`;
 }
 
-export function formatUsageUsd(
-  value: number | null | undefined,
-  options?: { unitPrice?: boolean }
-): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return UNAVAILABLE_COST_DISPLAY;
-  }
-  if (value === 0) {
-    return '$0.00';
-  }
-  const abs = Math.abs(value);
-  if (options?.unitPrice) {
-    if (abs < 0.0001) {
-      return value < 0 ? '-<$0.0001' : '<$0.0001';
-    }
-    if (abs < 0.01) {
-      return formatUsd(value, 4);
-    }
-    return formatUsd(value, 2);
-  }
-  if (abs < 0.01) {
-    return value < 0 ? '-<$0.01' : '<$0.01';
-  }
-  return formatUsd(value, 2);
-}
+export { formatUsageUsd };
 
 export const hasActiveCubeDimensionFilters = (filters: CubeInteractiveFilters): boolean =>
   Boolean(

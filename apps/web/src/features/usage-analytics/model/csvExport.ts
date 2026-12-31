@@ -684,7 +684,6 @@ export const hasUsageAnalyticsCsvExportData = ({
   cubeCredentialRows = [],
   cubeTrend = null,
   telemetry = null,
-  telemetryTableView = 'cross_provider',
   insightsFocusDimension = 'apiKeys',
   efficiencyDimension = 'models',
   efficiencyIncludePartial = false,
@@ -726,9 +725,7 @@ export const hasUsageAnalyticsCsvExportData = ({
       telemetry &&
       (telemetry.model_provider_matrix.length > 0 || telemetry.by_dimension.length > 0)
     ) {
-      return telemetryTableView === 'cross_provider'
-        ? telemetry.model_provider_matrix.length > 0 || telemetry.by_dimension.length > 0
-        : telemetry.by_dimension.length > 0 || telemetry.model_provider_matrix.length > 0;
+      return true;
     }
     if (cubeTrend && cubeTrend.buckets.length > 0 && cubeTrend.series.length > 0) {
       return true;

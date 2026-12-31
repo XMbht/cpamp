@@ -412,14 +412,28 @@ const zonedWallToUtcMs = (
     }
     guess += diff;
   }
+  // Handle midnight DST spring-forward gaps (e.g. America/Santiago 00:00 -> 01:00)
+  // matching backend `rhythmCivilDayStartMS`: find the earliest valid UTC instant on (year, month, day).
+  if (hour === 0) {
+    const check = resolveZonedBucketInfo(guess, formatter);
+    if (check.year !== year || check.month !== month || check.day !== day) {
+      for (let h = 1; h <= 4; h += 1) {
+        const cand = zonedWallToUtcMs(year, month, day, h, formatter);
+        const candInfo = resolveZonedBucketInfo(cand, formatter);
+        if (candInfo.year === year && candInfo.month === month && candInfo.day === day) {
+          return cand;
+        }
+      }
+    }
+  }
   return guess;
 };
 
 /**
  * Matches backend `cubeBucketMS` semantics in `apps/manager-server/internal/service/monitoring/cube.go`:
- * - `day`: local midnight in `timeZone`
- * - `week`: local ISO Monday midnight in `timeZone`
- * - `hour`: local hour start for sub-hour offset zones (e.g. Asia/Kolkata UTC+5:30), UTC-hour aligned otherwise
+ * - `day`: earliest valid local instant of the civil day in `timeZone` (handles midnight DST gaps)
+ * - `week`: earliest valid local instant of ISO Monday in `timeZone`
+ * - `hour`: offset-preserving local hour start clamped to the active DST zone boundary
  */
 export const computeLocalBucketStartMs = (
   timestampMs: number,
@@ -435,16 +449,27 @@ export const computeLocalBucketStartMs = (
     const monday = addCalendarDays(info.year, info.month, info.day, -isoMondayOffset);
     return zonedWallToUtcMs(monday.year, monday.month, monday.day, 0, formatter);
   }
-  if (info.offsetMinutes % 60 !== 0) {
-    return zonedWallToUtcMs(info.year, info.month, info.day, info.hour, formatter);
+  const offsetMs = info.offsetMinutes * 60_000;
+  const localMs = timestampMs + offsetMs;
+  const rem = ((localMs % HOUR_MS) + HOUR_MS) % HOUR_MS;
+  let from = timestampMs - rem;
+  // If a DST transition (e.g. 30-min Australia/Lord_Howe) occurs inside [from, timestampMs],
+  // clamp to the transition instant so each offset segment keeps its own distinct bucket key.
+  if (from < timestampMs && resolveZonedBucketInfo(from, formatter).offsetMinutes !== info.offsetMinutes) {
+    const stepMs = 15 * 60_000;
+    for (let cand = from + stepMs; cand <= timestampMs; cand += stepMs) {
+      if (resolveZonedBucketInfo(cand, formatter).offsetMinutes === info.offsetMinutes) {
+        from = cand;
+        break;
+      }
+    }
   }
-  const rem = ((timestampMs % HOUR_MS) + HOUR_MS) % HOUR_MS;
-  return timestampMs - rem;
+  return from;
 };
 
 /**
  * Computes exact exclusive bucket end timestamp in `timeZone`, preserving 23h/25h DST days,
- * 7-local-day ISO weeks, and fractional-offset local hours.
+ * 7-local-day ISO weeks, and fractional-offset / DST-split local hours.
  */
 export const computeLocalBucketEndMs = (
   bucketStartMs: number,
@@ -457,14 +482,18 @@ export const computeLocalBucketEndMs = (
     const startInfo = resolveZonedBucketInfo(cursor, formatter);
     const nextHourInfo = resolveZonedBucketInfo(cursor + HOUR_MS, formatter);
     // In sub-hour DST transition zones (e.g. Australia/Lord_Howe 30-min fall-back / spring-forward),
-    // probe in 30-minute increments for the first timestamp whose server cube.go bucket key differs.
-    if (startInfo.offsetMinutes % 60 !== 0 || nextHourInfo.offsetMinutes % 60 !== 0) {
-      let candidate = cursor + HOUR_MS / 2;
-      for (let step = 0; step < 4; step += 1) {
-        if (computeLocalBucketStartMs(candidate, 'hour', formatter) !== bucketStartMs) {
-          return candidate;
+    // probe in 15-minute increments for the first timestamp whose bucket key differs.
+    if (
+      startInfo.minute !== 0 ||
+      startInfo.offsetMinutes % 60 !== 0 ||
+      nextHourInfo.offsetMinutes % 60 !== 0 ||
+      startInfo.offsetMinutes !== nextHourInfo.offsetMinutes
+    ) {
+      const stepMs = 15 * 60_000;
+      for (let cand = cursor + stepMs; cand <= cursor + HOUR_MS; cand += stepMs) {
+        if (computeLocalBucketStartMs(cand, 'hour', formatter) !== bucketStartMs) {
+          return cand;
         }
-        candidate += HOUR_MS / 2;
       }
     }
     return bucketStartMs + HOUR_MS;

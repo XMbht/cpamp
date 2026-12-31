@@ -18,9 +18,9 @@ import { StabilityTab } from './components/StabilityTab';
 import { SessionsTab } from './components/SessionsTab';
 import {
   QuotaHistoryDrawer,
-  resolveQuotaHistoryTargetForCubeRow,
   type QuotaHistoryTargetContext,
 } from '@/features/quota-history';
+import { resolveQuotaHistoryTargetForCubeRow } from './model/quotaHistoryTarget';
 import { useUsageAnalytics } from './hooks/useUsageAnalytics';
 import { useSessions } from './hooks/useSessions';
 import {

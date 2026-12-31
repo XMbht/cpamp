@@ -721,6 +721,7 @@ function deleteEvictableEntry(mapKey: string, entry: SwrCacheEntry): void {
   if (barrierSeq > 0) {
     const prev = evictedWriteBarriers.get(mapKey);
     if (!prev || barrierSeq > prev.seq) {
+      evictedWriteBarriers.delete(mapKey);
       evictedWriteBarriers.set(mapKey, { scopeKey: entry.scopeKey, seq: barrierSeq });
       if (evictedWriteBarriers.size > MAX_EVICTED_WRITE_BARRIERS) {
         const oldestKey = evictedWriteBarriers.keys().next().value;

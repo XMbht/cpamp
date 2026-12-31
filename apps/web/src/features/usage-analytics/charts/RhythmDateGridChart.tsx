@@ -159,7 +159,9 @@ export function RhythmDateGridChart({
 
   const option = useMemo<HeatmapOption>(() => {
     const xCategories = isDaily
-      ? Array.from({ length: grid.weekCount }, (_, idx) => `W${idx + 1}`)
+      ? Array.from({ length: grid.weekCount }, (_, idx) =>
+          t('usage_analytics.rhythm_week_axis_label', { week: idx + 1 })
+        )
       : grid.hours;
     const yCategories = isDaily ? weekdays : grid.dateLabels;
     const { selectedItemStyle, emphasisItemStyle } = getHeatmapInteractionStyles(
@@ -410,7 +412,11 @@ export function RhythmDateGridChart({
         option={option}
         className={styles.echartsCanvas}
         style={{ height: chartHeight }}
-        ariaLabel={t('usage_analytics.rhythm_view_dateHour')}
+        ariaLabel={
+          isDaily
+            ? t('usage_analytics.rhythm_view_dailyCalendar')
+            : t('usage_analytics.rhythm_view_dateHour')
+        }
         onClick={(event) => {
           const val = (event as { value?: number[] } | null)?.value;
           const idx = typeof val?.[3] === 'number' ? val[3] : -1;

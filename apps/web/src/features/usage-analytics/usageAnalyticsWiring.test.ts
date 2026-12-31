@@ -8,6 +8,7 @@ import layoutSource from '@/components/layout/MainLayout.tsx?raw';
 import { buildCanonicalNavModel, type NavSidebarIconSet } from '@/components/layout/navRegistry';
 import routesSource from '@/router/MainRoutes.tsx?raw';
 import pageSource from './UsageAnalyticsPage.tsx?raw';
+import sharedChartThemeSource from '@/components/charts/chartTheme.ts?raw';
 import chartThemeSource from './charts/chartTheme.ts?raw';
 import costAttributionWaterfallSource from './charts/CostAttributionWaterfall.tsx?raw';
 import costEfficiencyScatterChartSource from './charts/CostEfficiencyScatterChart.tsx?raw';
@@ -141,7 +142,8 @@ describe('usage analytics app wiring', () => {
   });
 
   it('escapes HTML-sensitive chart labels inside ECharts tooltip formatters', () => {
-    expect(chartThemeSource).toContain('export const escapeHtml =');
+    expect(sharedChartThemeSource).toContain('export const escapeHtml =');
+    expect(chartThemeSource).toContain('escapeHtml');
     expect(cubeTrendChartSource).toContain('escapeHtml(');
     expect(performanceChartSource).toContain('escapeHtml(');
     expect(stabilityLanesPanelSource).toContain('escapeHtml(');

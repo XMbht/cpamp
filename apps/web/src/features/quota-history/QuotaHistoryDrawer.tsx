@@ -10,7 +10,7 @@ import {
 import { Drawer } from '@/components/ui/Drawer';
 import { IconActivity } from '@/components/ui/icons';
 import { useThemeStore } from '@/stores';
-import { resolveAnalyticsEntityIcon } from '@/features/usage-analytics/model/entityIcons';
+import { resolveAnalyticsEntityIcon } from '@/entities/monitoring/model/entityIcons';
 import type { QuotaHistoryTargetContext } from './quotaHistoryModel';
 import { QuotaHistoryPanel } from './QuotaHistoryPanel';
 import styles from './QuotaHistoryDrawer.module.scss';

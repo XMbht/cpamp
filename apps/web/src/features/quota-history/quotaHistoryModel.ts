@@ -4,12 +4,6 @@ import type {
   MonitoringQuotaHistoryCurvePoint,
   MonitoringQuotaHistoryWindowItem,
 } from '@/services/api/usageService';
-import {
-  buildMonitoringDetailUrl,
-  resolveCredentialDrillFilters,
-} from '@/features/usage-analytics/model/drilldown';
-import type { CubeEntityRow } from '@/features/usage-analytics/model/cubePivot';
-import type { UsageCredentialDisplayContext } from '@/features/usage-analytics/model/types';
 import { formatCompactNumber } from '@/utils/usage';
 
 export interface QuotaHistoryTargetContext {
@@ -45,40 +39,6 @@ export function hasQuotaHistoryCredentialIdentity(
   );
 }
 
-/**
- * Unified resolver for usage-analytics credential entries (Efficiency table & EntityDetailDrawer).
- * Returns null whenever the credential cannot satisfy backend identity requirements so all
- * analytics entry points share the exact same eligibility and payload construction.
- */
-export function resolveQuotaHistoryTargetForCubeRow(
-  row: CubeEntityRow | null | undefined,
-  credentialDisplayContext?: UsageCredentialDisplayContext
-): QuotaHistoryTargetContext | null {
-  if (!row || row.dimension !== 'credential' || row.id === 'credential:unknown') {
-    return null;
-  }
-  const resolved = resolveCredentialDrillFilters(row.rawKey, credentialDisplayContext);
-  const authFile = (row.authFile || resolved.authFile || '').trim() || undefined;
-  const authIndex = (row.authIndex || resolved.authIndex || '').trim() || undefined;
-  const provider = (row.provider || resolved.provider || '').trim() || undefined;
-  const accountSnapshot = (row.account || resolved.account || '').trim() || undefined;
-  const account: MonitoringQuotaHistoryAccountTarget = {
-    auth_file_snapshot: authFile,
-    auth_index: authIndex,
-    auth_provider_snapshot: provider,
-    account_snapshot: accountSnapshot,
-    source: authFile,
-  };
-  if (!hasQuotaHistoryCredentialIdentity(account, provider)) {
-    return null;
-  }
-  return {
-    title: row.label,
-    subtitle: [provider, authFile].filter(Boolean).join(' · ') || undefined,
-    provider,
-    account,
-  };
-}
 
 export interface QuotaCurveSeriesDatum {
   value: [number, number | null];
@@ -436,14 +396,22 @@ export function buildQuotaHistoryDrilldownUrl(
     : [];
   const singleModel = nonEmptyModels.length === 1 ? nonEmptyModels[0] : undefined;
 
-  return buildMonitoringDetailUrl(
-    { bucketMs: clippedFrom, bucketEndMs: clippedTo },
-    {
-      provider: provider || undefined,
-      authFile: target.account.auth_file_snapshot || undefined,
-      authIndex: target.account.auth_index || undefined,
-      account: target.account.account_snapshot || undefined,
-      model: singleModel,
-    }
-  );
+  const params = new URLSearchParams();
+  params.set('from_ms', String(clippedFrom));
+  params.set('to_ms', String(clippedTo));
+  const cleanParam = (raw: string | undefined): string => {
+    const trimmed = String(raw ?? '').trim();
+    return trimmed && trimmed.toLowerCase() !== 'all' ? trimmed : '';
+  };
+  const modelParam = cleanParam(singleModel);
+  if (modelParam) params.set('model', modelParam);
+  const providerParam = cleanParam(provider).toLowerCase();
+  if (providerParam) params.set('provider', providerParam);
+  const accountParam = cleanParam(target.account.account_snapshot);
+  if (accountParam) params.set('account', accountParam);
+  const authFileParam = cleanParam(target.account.auth_file_snapshot);
+  if (authFileParam) params.set('auth_file', authFileParam);
+  const authIndexParam = cleanParam(target.account.auth_index);
+  if (authIndexParam) params.set('auth_index', authIndexParam);
+  return `/monitoring?${params.toString()}`;
 }

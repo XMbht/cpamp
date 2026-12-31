@@ -1721,18 +1721,23 @@ export function useUsageAnalytics(
   const cubeDataStale = canFetchAnalytics ? cubeQuery.dataStale : false;
   const telemetryDataStale = canFetchAnalytics ? telemetryQuery.dataStale : false;
   const heatmapDataStale = canFetchAnalytics ? heatmapQuery.dataStale : false;
+  const sessionSelectorsDataStale = canFetchAnalytics ? sessionSelectorsQuery.dataStale : false;
   const activeDataStale =
     isCubeTab
       ? cubeDataStale
       : isTelemetryTab
         ? telemetryDataStale
-        : heatmapDataStale;
+        : activeTabState === 'sessions'
+          ? sessionSelectorsDataStale
+          : heatmapDataStale;
   const isTransitioning =
     isCubeTab
       ? cubeQuery.isTransitioning
       : isTelemetryTab
         ? telemetryQuery.isTransitioning
-        : heatmapQuery.isTransitioning;
+        : activeTabState === 'sessions'
+          ? sessionSelectorsQuery.isTransitioning
+          : heatmapQuery.isTransitioning;
   const cubeCompareMode: AnalyticsCubeCompareMode =
     cubeData?.comparison?.compare_mode ?? 'previous_span';
   const rhythmCubeLoaded = Boolean(cubeData) && !cubeQuery.dataStale && !cubeQuery.error;

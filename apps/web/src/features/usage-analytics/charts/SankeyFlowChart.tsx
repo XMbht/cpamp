@@ -17,6 +17,7 @@ export interface SankeyFlowChartProps {
     model: string;
     provider: string;
     apiKeyHash: string;
+    apiKeyHashes?: string[];
   };
   onNodeClick: (node: SankeyFlowNode) => void;
 }
@@ -378,10 +379,22 @@ export function SankeyFlowChart({
     };
   }, [flow, gradientPrefix, svgWidth]);
 
+  const activeApiKeySet = useMemo(() => {
+    const set = new Set<string>();
+    if (activeFilters.apiKeyHashes && activeFilters.apiKeyHashes.length > 0) {
+      for (const hash of activeFilters.apiKeyHashes) {
+        if (hash && hash !== 'all') set.add(hash.toLowerCase());
+      }
+    } else if (activeFilters.apiKeyHash && activeFilters.apiKeyHash !== 'all') {
+      set.add(activeFilters.apiKeyHash.toLowerCase());
+    }
+    return set;
+  }, [activeFilters.apiKeyHash, activeFilters.apiKeyHashes]);
+
   const isNodeActiveFilter = (node: SankeyFlowNode): boolean => {
     if (node.isOther || !node.filterValue) return false;
     if (node.dimension === 'apiKey') {
-      return activeFilters.apiKeyHash.toLowerCase() === node.filterValue.toLowerCase();
+      return activeApiKeySet.has(node.filterValue.toLowerCase());
     }
     if (node.dimension === 'model') {
       return activeFilters.model === node.filterValue;
@@ -616,8 +629,8 @@ export function SankeyFlowChart({
                   activeFilters.provider !== 'all' &&
                   node.filterValue.toLowerCase() !== activeFilters.provider.toLowerCase()) ||
                 (node.dimension === 'apiKey' &&
-                  activeFilters.apiKeyHash !== 'all' &&
-                  node.filterValue.toLowerCase() !== activeFilters.apiKeyHash.toLowerCase());
+                  activeApiKeySet.size > 0 &&
+                  !activeApiKeySet.has(node.filterValue.toLowerCase()));
               const isDimmed =
                 (connectedNodeIds !== null && !connectedNodeIds.has(node.id)) ||
                 (connectedNodeIds === null && isFilterDimmed);

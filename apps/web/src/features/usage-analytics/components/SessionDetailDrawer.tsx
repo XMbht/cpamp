@@ -893,7 +893,7 @@ export function SessionDetailDrawer({ state }: { state: SessionsState }) {
                                       )}
                                       {item.metrics.failed_requests > 0 ? (
                                         <small className={styles.inlineFail}>
-                                          · {t('usage_analytics.sessions_failed_count', { formatted: number(item.metrics.failed_requests) })}
+                                          · {t('usage_analytics.sessions_failed_count', { count: item.metrics.failed_requests, formatted: number(item.metrics.failed_requests) })}
                                         </small>
                                       ) : null}
                                     </div>

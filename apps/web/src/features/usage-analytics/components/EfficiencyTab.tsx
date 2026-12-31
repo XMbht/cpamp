@@ -9,7 +9,7 @@ import type { UseUsageAnalyticsReturn } from '../hooks/useUsageAnalytics';
 import { selectEfficiencyRows } from '../model/csvExport';
 import { formatUsageUsd, type CubeEntityRow } from '../model/cubePivot';
 import { resolveAnalyticsEntityIcon } from '../model/entityIcons';
-import { resolveQuotaHistoryTargetForCubeRow } from '@/features/quota-history';
+import { resolveQuotaHistoryTargetForCubeRow } from '../model/quotaHistoryTarget';
 import type { EntityDrawerTarget } from './EntityDetailDrawer';
 import pageStyles from '../UsageAnalyticsPage.module.scss';
 import styles from './EfficiencyTab.module.scss';

@@ -10,7 +10,7 @@ import {
   tooltipHtml,
   tooltipRowHtml,
   useUsageChartTheme,
-} from '@/features/usage-analytics/charts/chartTheme';
+} from '@/components/charts/chartTheme';
 import type { MonitoringQuotaHistoryCurvePoint } from '@/services/api/usageService';
 import {
   buildRemainingCurveSeries,
